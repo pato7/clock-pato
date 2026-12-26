@@ -1,0 +1,5 @@
+build/*.exe
+build/*.res
+build/clock-pato.ini
+*.o
+*.res
