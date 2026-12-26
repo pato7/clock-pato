@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-26
+
+### Added
+- Initial native Win32 C taskbar clock overlay for Windows 11 (ARM64 + x64).
+- Customizable 2-line clock format (`%#H:%M:%S` and `%a %#d. %#m. %Y` by default) with localized weekday/month names via `GetLocaleInfoEx` and ISO week `%V`.
+- Dynamic native Windows 11 clock alignment via `IUIAutomation` (`SystemTray.OmniButton` → `TimeInnerTextBlock`/`DateInnerTextBlock`, `primary_right_offset=-1` / `secondary_right_offset=-1`) adapting automatically to the notification bell and Show Desktop strip.
+- Reliable Z-order maintenance directly above `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` without covering Start menu or popups; re-launching the executable opens Settings.
+- Configurable multi-monitor placement (`all`, `primary`, `secondary`) and Per-Monitor DPI V2 scaling.
+- Median-filtered taskbar background color sampling, Light/Dark theme sync, `Segoe UI` ClearType rendering, hover highlight, and rich tooltip.
+- Fullscreen and auto-hide taskbar detection plus automatic recovery on `explorer.exe` restart.
+- Separate primary-taskbar metrics widget placed left of `TrayNotifyWnd` with automatic collision avoidance for other taskbar widgets (e.g. TrafficMonitor).
+- System metrics: RAM (`GlobalMemoryStatusEx`), Power/W via HWiNFO Gadget Registry (`HKCU\Software\HWiNFO64\VSB`, no 12h limit), HWiNFO Shared Memory (`Global\HWiNFO_SENS_SM2`), and native `SystemBatteryState` fallback; CPU/SoC temperature (HWiNFO or Windows Thermal Zones via `pdh.dll`); fan RPM (HWiNFO or native ASUS `\\.\ATKACPI`).
+- Both unit-formatted (`{power}`, `{cpu_temp}`, `{fan}`, `{hw:Name}`) and unitless (`{w}`, `{temp}`, `{rpm}`, `{rpm_k}`, `{ram_used}`, `{hw_val:Name}`) metric placeholders.
+- Modern Windows 11 Settings dialog with ComCtl32 v6 manifest (`clock_pato.manifest`), Light/Dark theme support, card layout, live clock & telemetry preview, and DPI-aware dynamic sizing.
+- System tray icon, autostart toggle (`HKCU\...\Run`), `clock-pato.ini` persistence, and multi-resolution vector-rendered app icon (`generate_icon.py` -> `clock_pato.ico`).

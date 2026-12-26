@@ -1,0 +1,35 @@
+# AGENTS.md — clock-pato
+
+Natívny Win32 klon hodín v taskbare (náhrada za ElevenClock) v C pre Windows 11 (**ARM64** aj **x64**), cross-kompilovaný z WSL cez `llvm-mingw`.
+
+## Pracovný postup
+
+Riaď sa všeobecnými pravidlami v `/home/pato/projects/agent-instructions/AGENTS-workflow.md`:
+- Nikdy necommitovať priamo na `main` a nepushovať na `main` — všetky zmeny cez vetvu a PR (`gh pr create`).
+- Najviac **1 otvorený PR** naraz. Používateľ merguje PR na GitHube.
+- SemVer v `VERSION` + história v `CHANGELOG.md` (Keep a Changelog, bez `[Unreleased]`).
+- Žiadne git tagy ani GitHub Releases bez výslovnej žiadosti používateľa.
+
+## Nastavenia projektu
+
+| Premenná | Hodnota |
+| :--- | :--- |
+| `VERSION_SOURCE` | `VERSION` (injektované do `APP_VERSION` cez `build.sh`) |
+| `CHANGELOG` | `CHANGELOG.md` |
+| `BUILD_CMD` | `./build.sh` (kompiluje `build/clock-pato-arm64.exe` + `build/clock-pato-x64.exe` s `-Wall -Wextra`) |
+| `LINT_CMD` | `./build.sh` (0 warningov pri `-Wall -Wextra`) |
+| `WIN_DEPLOY_PATH` | `C:\Users\pato\Programs\clock-pato\clock-pato-arm64.exe` (`/mnt/c/Users/pato/Programs/clock-pato/`) |
+
+## Rozhodnutia používateľa
+
+- **Predvolený formát hodín** (rozhodnutie používateľa 26. 12. 2026):
+  - 1. riadok: `%#H:%M:%S`
+  - 2. riadok: `%a %#d. %#m. %Y`
+- **Písmo a vykresľovanie** (rozhodnutie používateľa 26. 12. 2026): `Segoe UI`, 12 px (= 9 pt pri 96 DPI), `FW_NORMAL` (400), GDI `CLEARTYPE_QUALITY`, čierna v light téme — vizuálne zladené 1:1 s TrafficMonitorom a systémovým trayom.
+- **Dynamické umiestnenie** (rozhodnutie používateľa 26. 12. 2026): `primary_right_offset=-1` / `secondary_right_offset=-1` používa UIA detekciu natívnych hodín (`SystemTray.OmniButton`), aby sa hodiny samy prispôsobili zvončeku notifikácií a Show Desktop.
+- **Monitory/taskbar:** konfigurovateľné (`all` / `primary` / `secondary`).
+- **Metriky (RAM, spotreba W, teplota, ventilátor)** (rozhodnutie používateľa 26. 12. 2026):
+  - Na hlavnom taskbare samostatný widget vľavo od `TrayNotifyWnd` s automatickým vyhýbaním sa iným widgetom (TrafficMonitor).
+  - Zdroje: RAM (`GlobalMemoryStatusEx`), spotreba W cez HWiNFO Gadget Registry (`HKCU\Software\HWiNFO64\VSB`, bez 12h limitu) → fallback HWiNFO Shared Memory (`Global\HWiNFO_SENS_SM2`) → fallback `SystemBatteryState`; teplota cez HWiNFO alebo Windows Thermal Zones (`pdh.dll`); ventilátor cez HWiNFO alebo ASUS `\\.\ATKACPI` (`0x00110013`).
+  - Placeholdery s jednotkou aj bez jednotiek (`{w}`, `{temp}`, `{rpm}`, `{rpm_k}`, `{hw_val:...}`).
+- **WSL → Windows príkazy:** vždy použiť `timeout` okolo `taskkill.exe` / `cmd.exe` / `powershell.exe` s `</dev/null`, aby nezostali visieť background tasky na WSL interop fd.
