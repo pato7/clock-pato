@@ -10,6 +10,10 @@ Hotové binárky nájdeš v sekcii [Releases](https://github.com/pato7/clock-pat
 
 Stačí stiahnuť príslušný `.exe` do ľubovoľného priečinka a spustiť — nič netreba inštalovať ani kompilovať. Pri prvom spustení sa vedľa `.exe` automaticky vytvorí `clock-pato.ini`. Opakované spustenie `.exe` otvorí okno **Nastavenia**.
 
+> **Poznámka (Autostart a Windows Defender):**
+> - Automatické spúšťanie po štarte Windowsu (v **Nastaveniach**) vytvára štandardnú skratku `clock-pato.lnk` v priečinku `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` (`shell:startup`) — aplikácia nezapisuje do registra `HKCU\...\Run`.
+> - Keďže binárka nie je digitálne podpísaná certifikátom, Windows Defender / SmartScreen môže pri prvom spustení zobraziť upozornenie; ak používaš vlastný build, odporúča sa pridať cieľový priečinok (napr. `C:\Users\<meno>\Programs\clock-pato`) do výnimiek v **Windows Security**.
+
 ## Funkcie
 
 - **Vlastný 2-riadkový formát hodín a dátumu** (predvolene `%#H:%M:%S` a `%a %#d. %#m. %Y` → napr. `9:49:29` / `so 26. 12. 2026`, lokalizované cez Windows `GetLocaleInfoEx`).

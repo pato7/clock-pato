@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-26
+
+### Changed
+- Switched Windows autostart from Registry `HKCU\...\Run` to a standard `.lnk` shortcut in the user Startup folder (`shell:startup\clock-pato.lnk`) via `IShellLinkW`, avoiding false-positive Windows Defender `Behavior:Win32/Persistence.A!ml` detections on unsigned binaries.
+- Documented Startup-folder autostart and Windows Defender exclusion note in `README.md` and `AGENTS.md`.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added
