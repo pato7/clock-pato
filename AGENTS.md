@@ -32,4 +32,5 @@ Riaď sa všeobecnými pravidlami v `/home/pato/projects/agent-instructions/AGEN
   - Na hlavnom taskbare samostatný widget vľavo od `TrayNotifyWnd` s automatickým vyhýbaním sa iným widgetom (TrafficMonitor).
   - Zdroje: RAM (`GlobalMemoryStatusEx`), spotreba W cez HWiNFO Gadget Registry (`HKCU\Software\HWiNFO64\VSB`, bez 12h limitu) → fallback HWiNFO Shared Memory (`Global\HWiNFO_SENS_SM2`) → fallback `SystemBatteryState`; teplota cez HWiNFO alebo Windows Thermal Zones (`pdh.dll`); ventilátor cez HWiNFO alebo ASUS `\\.\ATKACPI` (`0x00110013`).
   - Placeholdery s jednotkou aj bez jednotiek (`{w}`, `{temp}`, `{rpm}`, `{rpm_k}`, `{hw_val:...}`).
+- **Autostart bez registrov** (rozhodnutie používateľa 26. 12. 2026): spúšťanie po štarte Windowsu riešiť výhradne cez `.lnk` skratku v `CSIDL_STARTUP` (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\clock-pato.lnk`), nikdy nie cez `HKCU\...\Run` (spúšťa falošnú Defender detekciu `Behavior:Win32/Persistence.A!ml` pre nepodpísané `.exe`).
 - **WSL → Windows príkazy:** vždy použiť `timeout` okolo `taskkill.exe` / `cmd.exe` / `powershell.exe` s `</dev/null`, aby nezostali visieť background tasky na WSL interop fd.

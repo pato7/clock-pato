@@ -26,6 +26,7 @@
 #include <uiautomation.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <commctrl.h>
 #include <powrprof.h>
 #include <pdh.h>
@@ -266,37 +267,51 @@ static BOOL is_light_app_theme(void) {
     return val != 0;
 }
 
-static BOOL get_autostart_enabled(void) {
-    HKEY hk = NULL;
-    BOOL ok = FALSE;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            0, KEY_READ, &hk) == ERROR_SUCCESS) {
-        DWORD type = 0, sz = 0;
-        if (RegQueryValueExW(hk, L"clock-pato", NULL, &type, NULL, &sz) == ERROR_SUCCESS && sz > 0) {
-            ok = TRUE;
-        }
-        RegCloseKey(hk);
+static BOOL get_startup_shortcut_path(wchar_t *out, size_t cap) {
+    wchar_t dir[MAX_PATH] = {0};
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_STARTUP, NULL, 0, dir)) || !dir[0]) {
+        return FALSE;
     }
-    return ok;
+    swprintf(out, cap, L"%s\\clock-pato.lnk", dir);
+    return TRUE;
+}
+
+static BOOL get_autostart_enabled(void) {
+    wchar_t lnk[MAX_PATH] = {0};
+    if (!get_startup_shortcut_path(lnk, MAX_PATH)) return FALSE;
+    DWORD attr = GetFileAttributesW(lnk);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
 }
 
 static void set_autostart_enabled(BOOL enable) {
-    HKEY hk = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            0, KEY_WRITE, &hk) == ERROR_SUCCESS) {
-        if (enable) {
-            wchar_t exe[MAX_PATH] = {0};
-            wchar_t quoted[MAX_PATH + 4] = {0};
-            GetModuleFileNameW(NULL, exe, MAX_PATH);
-            swprintf(quoted, MAX_PATH + 4, L"\"%s\"", exe);
-            RegSetValueExW(hk, L"clock-pato", 0, REG_SZ,
-                (const BYTE *)quoted, (DWORD)((wcslen(quoted) + 1) * sizeof(wchar_t)));
-        } else {
-            RegDeleteValueW(hk, L"clock-pato");
+    wchar_t lnk[MAX_PATH] = {0};
+    if (!get_startup_shortcut_path(lnk, MAX_PATH)) return;
+
+    if (!enable) {
+        DeleteFileW(lnk);
+        return;
+    }
+
+    wchar_t exe[MAX_PATH] = {0};
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH) || !exe[0]) return;
+    wchar_t workdir[MAX_PATH] = {0};
+    wcsncpy(workdir, exe, MAX_PATH - 1);
+    wchar_t *slash = wcsrchr(workdir, L'\\');
+    if (slash) *slash = L'\0';
+
+    IShellLinkW *psl = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IShellLinkW, (void **)&psl)) && psl) {
+        IShellLinkW_SetPath(psl, exe);
+        if (workdir[0]) IShellLinkW_SetWorkingDirectory(psl, workdir);
+        IShellLinkW_SetDescription(psl, L"clock-pato taskbar clock");
+
+        IPersistFile *ppf = NULL;
+        if (SUCCEEDED(IShellLinkW_QueryInterface(psl, &IID_IPersistFile, (void **)&ppf)) && ppf) {
+            IPersistFile_Save(ppf, lnk, TRUE);
+            IPersistFile_Release(ppf);
         }
-        RegCloseKey(hk);
+        IShellLinkW_Release(psl);
     }
 }
 
