@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native GitHub Releases update checker and portable self-updater via WinHTTP (`winhttp.dll`):
   - Automatic background check 15 seconds after startup (`check_updates=1`) with tray balloon notification when a newer version is available.
   - Manual **Skontrolovať aktualizácie...** item in the context menu with one-click download, PE header verification, in-place portable `.exe` replacement (`.exe` → `.old` → `.new` → `.exe`), automatic relaunch (`--updated`), and cleanup of `.old`.
-  - Optional `github_token` in `clock-pato.ini` (or `CLOCK_PATO_GH_TOKEN` env var) for private repository releases.
 
 ### Fixed
 - Fixed Settings live preview box (`Živý náhľad`) dynamically expanding to fit longer metric strings + clock without overflowing outside the gray rounded box, with clean ellipsis clipping as a safety guard.

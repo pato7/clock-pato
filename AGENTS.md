@@ -4,7 +4,6 @@ Natívny Win32 klon hodín v taskbare (náhrada za ElevenClock) v C pre Windows 
 
 ## Pracovný postup
 
-Riaď sa všeobecnými pravidlami v `/home/pato/projects/agent-instructions/AGENTS-workflow.md`:
 - Nikdy necommitovať priamo na `main` a nepushovať na `main` — všetky zmeny cez vetvu a PR (`gh pr create`).
 - Najviac **1 otvorený PR** naraz. Používateľ merguje PR na GitHube.
 - SemVer v `VERSION` + história v `CHANGELOG.md` (Keep a Changelog, bez `[Unreleased]`).
@@ -18,7 +17,7 @@ Riaď sa všeobecnými pravidlami v `/home/pato/projects/agent-instructions/AGEN
 | `CHANGELOG` | `CHANGELOG.md` |
 | `BUILD_CMD` | `./build.sh` (kompiluje `build/clock-pato-arm64.exe` + `build/clock-pato-x64.exe` s `-Wall -Wextra`) |
 | `LINT_CMD` | `./build.sh` (0 warningov pri `-Wall -Wextra`) |
-| `WIN_DEPLOY_PATH` | `C:\Users\pato\Programs\clock-pato\clock-pato-arm64.exe` (`/mnt/c/Users/pato/Programs/clock-pato/`) |
+| `WIN_DEPLOY_PATH` | `%USERPROFILE%\Programs\clock-pato\clock-pato-<arch>.exe` (z WSL `/mnt/c/Users/<user>/Programs/clock-pato/`) |
 
 ## Rozhodnutia používateľa
 
