@@ -32,6 +32,7 @@
 #include <powrprof.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <winhttp.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,9 +57,11 @@
 #define MAX_CLOCKS       8
 #define WM_TRAYICON      (WM_APP + 1)
 #define WM_SHOW_SETTINGS (WM_APP + 2)
+#define WM_UPDATE_RESULT (WM_APP + 3)
 #define TIMER_TICK       1
 #define TIMER_LAYOUT     2
 #define TIMER_PREVIEW    3
+#define TIMER_UPDATE     4
 
 #define ID_MENU_SETTINGS 2001
 #define ID_MENU_COPY     2002
@@ -66,7 +69,14 @@
 #define ID_MENU_RELOAD   2004
 #define ID_MENU_EDIT_INI 2005
 #define ID_MENU_REFRESH  2006
+#define ID_MENU_UPDATE   2008
 #define ID_MENU_EXIT     2007
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define UPDATE_ASSET_NAME "clock-pato-arm64.exe"
+#else
+#define UPDATE_ASSET_NAME "clock-pato-x64.exe"
+#endif
 
 /* Settings dialog control IDs */
 #define IDC_ED_LINE1     3001
@@ -129,6 +139,8 @@ typedef struct {
     wchar_t       metrics_line1[128];
     wchar_t       metrics_line2[128];
     wchar_t       hwinfo_sensor[128];
+    BOOL          check_updates;
+    wchar_t       github_token[128];
 } Config;
 
 #define MAX_HW_ENTRIES 16
@@ -246,6 +258,7 @@ static void rebuild_clocks(void);
 static void update_all_clocks(BOOL force_layout);
 static void open_settings_dialog(void);
 static void sync_tray_icon(void);
+static void start_update_check(BOOL manual);
 
 /* -------------------------------------------------------------------------
  * Utility helpers
@@ -382,6 +395,8 @@ static void set_default_config(Config *c) {
     wcsncpy(c->metrics_line1, L"{ram_used}/{ram_total}G", 127);
     wcsncpy(c->metrics_line2, L"{power}", 127);
     c->hwinfo_sensor[0] = L'\0';
+    c->check_updates = TRUE;
+    c->github_token[0] = L'\0';
 }
 
 static void init_ini_path(void) {
@@ -428,6 +443,10 @@ static void save_config(void) {
     WritePrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_ini_path);
     WritePrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_ini_path);
     WritePrivateProfileStringW(L"General", L"hwinfo_sensor", g_cfg.hwinfo_sensor, g_ini_path);
+    WritePrivateProfileStringW(L"General", L"check_updates", g_cfg.check_updates ? L"1" : L"0", g_ini_path);
+    if (g_cfg.github_token[0]) {
+        WritePrivateProfileStringW(L"General", L"github_token", g_cfg.github_token, g_ini_path);
+    }
 }
 
 static void load_config(void) {
@@ -473,6 +492,8 @@ static void load_config(void) {
     GetPrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_cfg.metrics_line1, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_cfg.metrics_line2, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"hwinfo_sensor", L"", g_cfg.hwinfo_sensor, 128, g_ini_path);
+    g_cfg.check_updates = GetPrivateProfileIntW(L"General", L"check_updates", 1, g_ini_path) != 0;
+    GetPrivateProfileStringW(L"General", L"github_token", L"", g_cfg.github_token, 128, g_ini_path);
 }
 
 /* -------------------------------------------------------------------------
@@ -1844,6 +1865,370 @@ static void paint_metrics(ClockInstance *ci, HDC hdc) {
 }
 
 /* -------------------------------------------------------------------------
+ * Portable Self-Update via GitHub Releases (WinHTTP)
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    BOOL    manual;
+    DWORD   http_status;
+    BOOL    has_update;
+    wchar_t latest_tag[64];
+    char    asset_id[32];
+    char    download_url[512];
+} UpdateCheckResult;
+
+static volatile LONG g_update_in_progress = 0;
+
+static void get_effective_gh_token(wchar_t *out, size_t cap) {
+    out[0] = L'\0';
+    if (g_cfg.github_token[0]) {
+        wcsncpy(out, g_cfg.github_token, cap - 1);
+        out[cap - 1] = L'\0';
+        return;
+    }
+    GetEnvironmentVariableW(L"CLOCK_PATO_GH_TOKEN", out, (DWORD)cap);
+}
+
+static void parse_semver_nums(const wchar_t *s, int *maj, int *min, int *pat) {
+    *maj = *min = *pat = 0;
+    if (!s) return;
+    while (*s == L'v' || *s == L'V' || *s == L' ') s++;
+    swscanf(s, L"%d.%d.%d", maj, min, pat);
+}
+
+static int compare_semver_wide(const wchar_t *a, const wchar_t *b) {
+    int a1, a2, a3, b1, b2, b3;
+    parse_semver_nums(a, &a1, &a2, &a3);
+    parse_semver_nums(b, &b1, &b2, &b3);
+    if (a1 != b1) return (a1 > b1) ? 1 : -1;
+    if (a2 != b2) return (a2 > b2) ? 1 : -1;
+    if (a3 != b3) return (a3 > b3) ? 1 : -1;
+    return 0;
+}
+
+static BOOL json_extract_string(const char *start, const char *limit, const char *key, char *out, size_t cap) {
+    char pat[128];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(start, pat);
+    if (!p || (limit && p >= limit)) return FALSE;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return FALSE;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"' && (!limit || p < limit) && i + 1 < cap) {
+        if (*p == '\\' && p[1]) p++;
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+    return (i > 0);
+}
+
+static BOOL json_extract_digits(const char *start, const char *limit, const char *key, char *out, size_t cap) {
+    char pat[128];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(start, pat);
+    if (!p || (limit && p >= limit)) return FALSE;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n') p++;
+    size_t i = 0;
+    while (*p >= '0' && *p <= '9' && (!limit || p < limit) && i + 1 < cap) {
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+    return (i > 0);
+}
+
+static BOOL winhttp_get_text(const wchar_t *host, const wchar_t *path,
+                             const wchar_t *token, const wchar_t *accept,
+                             BOOL no_redirect, DWORD *out_status,
+                             char **out_body, size_t *out_len,
+                             wchar_t *out_location, size_t loc_cap) {
+    if (out_status) *out_status = 0;
+    if (out_body) *out_body = NULL;
+    if (out_len) *out_len = 0;
+    if (out_location && loc_cap > 0) out_location[0] = L'\0';
+
+    HINTERNET hSess = WinHttpOpen(L"clock-pato/1.0",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSess) return FALSE;
+    WinHttpSetTimeouts(hSess, 8000, 8000, 15000, 20000);
+
+    HINTERNET hConn = WinHttpConnect(hSess, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConn) { WinHttpCloseHandle(hSess); return FALSE; }
+
+    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, NULL,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); return FALSE; }
+
+    if (no_redirect) {
+        DWORD pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &pol, sizeof(pol));
+    }
+
+    wchar_t hdrs[512] = {0};
+    if (accept && accept[0]) {
+        swprintf(hdrs + wcslen(hdrs), 512 - wcslen(hdrs), L"Accept: %s\r\n", accept);
+    }
+    if (token && token[0]) {
+        swprintf(hdrs + wcslen(hdrs), 512 - wcslen(hdrs), L"Authorization: Bearer %s\r\n", token);
+    }
+    if (hdrs[0]) {
+        WinHttpAddRequestHeaders(hReq, hdrs, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+    }
+
+    BOOL ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+              WinHttpReceiveResponse(hReq, NULL);
+    if (ok) {
+        DWORD status = 0, ssz = sizeof(status);
+        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &ssz, WINHTTP_NO_HEADER_INDEX);
+        if (out_status) *out_status = status;
+
+        if (out_location && loc_cap > 0) {
+            DWORD lsz = (DWORD)(loc_cap * sizeof(wchar_t));
+            if (!WinHttpQueryHeaders(hReq, WINHTTP_QUERY_LOCATION,
+                    WINHTTP_HEADER_NAME_BY_INDEX, out_location, &lsz, WINHTTP_NO_HEADER_INDEX)) {
+                out_location[0] = L'\0';
+            }
+        }
+
+        if (out_body && status == 200) {
+            size_t cap = 16384, len = 0;
+            char *buf = (char *)malloc(cap);
+            if (buf) {
+                DWORD avail = 0;
+                while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                    if (len + avail + 1 > cap) {
+                        size_t ncap = (cap * 2 > len + avail + 1) ? cap * 2 : (len + avail + 4096);
+                        if (ncap > 2 * 1024 * 1024) break;
+                        char *nb = (char *)realloc(buf, ncap);
+                        if (!nb) break;
+                        buf = nb;
+                        cap = ncap;
+                    }
+                    DWORD got = 0;
+                    if (!WinHttpReadData(hReq, buf + len, avail, &got) || got == 0) break;
+                    len += got;
+                }
+                buf[len] = '\0';
+                *out_body = buf;
+                if (out_len) *out_len = len;
+            }
+        }
+    }
+
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSess);
+    return ok;
+}
+
+static BOOL winhttp_download_url_to_file(const wchar_t *url, const wchar_t *dest_path) {
+    URL_COMPONENTSW uc;
+    ZeroMemory(&uc, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = {0}, path[1024] = {0};
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath  = path; uc.dwUrlPathLength  = 1024;
+    if (!WinHttpCrackUrl(url, 0, 0, &uc)) return FALSE;
+
+    HINTERNET hSess = WinHttpOpen(L"clock-pato/1.0",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSess) return FALSE;
+    WinHttpSetTimeouts(hSess, 10000, 10000, 20000, 60000);
+
+    HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConn) { WinHttpCloseHandle(hSess); return FALSE; }
+
+    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, NULL,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); return FALSE; }
+
+    BOOL ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+              WinHttpReceiveResponse(hReq, NULL);
+    DWORD status = 0, ssz = sizeof(status);
+    if (ok) {
+        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &ssz, WINHTTP_NO_HEADER_INDEX);
+        if (status != 200) ok = FALSE;
+    }
+
+    BOOL file_ok = FALSE;
+    if (ok) {
+        HANDLE hf = CreateFileW(dest_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hf != INVALID_HANDLE_VALUE) {
+            BYTE chunk[16384];
+            DWORD total = 0;
+            BOOL mz_ok = FALSE;
+            for (;;) {
+                DWORD avail = 0;
+                if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0) break;
+                if (avail > sizeof(chunk)) avail = sizeof(chunk);
+                DWORD got = 0;
+                if (!WinHttpReadData(hReq, chunk, avail, &got) || got == 0) break;
+                if (total == 0 && got >= 2 && chunk[0] == 'M' && chunk[1] == 'Z') mz_ok = TRUE;
+                DWORD wr = 0;
+                if (!WriteFile(hf, chunk, got, &wr, NULL) || wr != got) { total = 0; break; }
+                total += got;
+            }
+            CloseHandle(hf);
+            if (mz_ok && total >= 32768) {
+                file_ok = TRUE;
+            } else {
+                DeleteFileW(dest_path);
+            }
+        }
+    }
+
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSess);
+    return file_ok;
+}
+
+static void show_tray_balloon(const wchar_t *title, const wchar_t *msg) {
+    if (!g_tray_added) return;
+    NOTIFYICONDATAW nid;
+    ZeroMemory(&nid, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = g_host_hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    wcsncpy(nid.szInfoTitle, title, 63);
+    wcsncpy(nid.szInfo, msg, 255);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+static void cleanup_old_update_binary(void) {
+    wchar_t exe[MAX_PATH] = {0}, old_exe[MAX_PATH + 8] = {0};
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH) || !exe[0]) return;
+    swprintf(old_exe, MAX_PATH + 8, L"%s.old", exe);
+    for (int i = 0; i < 6; i++) {
+        if (GetFileAttributesW(old_exe) == INVALID_FILE_ATTRIBUTES) break;
+        if (DeleteFileW(old_exe)) break;
+        Sleep(250);
+    }
+}
+
+static BOOL perform_self_update(const UpdateCheckResult *res) {
+    wchar_t exe[MAX_PATH] = {0}, new_exe[MAX_PATH + 8] = {0}, old_exe[MAX_PATH + 8] = {0};
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH) || !exe[0]) return FALSE;
+    swprintf(new_exe, MAX_PATH + 8, L"%s.new", exe);
+    swprintf(old_exe, MAX_PATH + 8, L"%s.old", exe);
+
+    wchar_t dl_url[1024] = {0};
+    wchar_t token[128] = {0};
+    get_effective_gh_token(token, 128);
+
+    if (token[0] && res->asset_id[0]) {
+        /* Resolve authenticated GitHub API asset redirect to presigned URL */
+        wchar_t apath[256];
+        swprintf(apath, 256, L"/repos/pato7/clock-pato/releases/assets/%hs", res->asset_id);
+        DWORD st = 0;
+        winhttp_get_text(L"api.github.com", apath, token, L"application/octet-stream",
+            TRUE, &st, NULL, NULL, dl_url, 1024);
+    }
+    if (!dl_url[0] && res->download_url[0]) {
+        MultiByteToWideChar(CP_UTF8, 0, res->download_url, -1, dl_url, 1024);
+    }
+    if (!dl_url[0]) return FALSE;
+
+    if (!winhttp_download_url_to_file(dl_url, new_exe)) {
+        return FALSE;
+    }
+
+    /* Portable Windows self-replace: rename running exe -> .old, move .new -> exe */
+    DeleteFileW(old_exe);
+    if (!MoveFileExW(exe, old_exe, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(new_exe);
+        return FALSE;
+    }
+    if (!MoveFileExW(new_exe, exe, MOVEFILE_REPLACE_EXISTING)) {
+        MoveFileExW(old_exe, exe, MOVEFILE_REPLACE_EXISTING);
+        DeleteFileW(new_exe);
+        return FALSE;
+    }
+
+    wchar_t cmd[MAX_PATH + 32];
+    swprintf(cmd, MAX_PATH + 32, L"\"%s\" --updated", exe);
+    STARTUPINFOW si = { .cb = sizeof(si) };
+    PROCESS_INFORMATION pi = {0};
+    if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        PostQuitMessage(0);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static DWORD WINAPI update_check_thread(LPVOID param) {
+    BOOL manual = (param != NULL);
+    UpdateCheckResult *res = (UpdateCheckResult *)calloc(1, sizeof(UpdateCheckResult));
+    if (!res) {
+        InterlockedExchange(&g_update_in_progress, 0);
+        return 0;
+    }
+    res->manual = manual;
+
+    wchar_t token[128] = {0};
+    get_effective_gh_token(token, 128);
+
+    char *body = NULL;
+    size_t blen = 0;
+    winhttp_get_text(L"api.github.com", L"/repos/pato7/clock-pato/releases/latest",
+        token, L"application/vnd.github+json", FALSE, &res->http_status, &body, &blen, NULL, 0);
+
+    if (body && res->http_status == 200) {
+        char tag_utf8[64] = {0};
+        if (json_extract_string(body, NULL, "tag_name", tag_utf8, sizeof(tag_utf8))) {
+            MultiByteToWideChar(CP_UTF8, 0, tag_utf8, -1, res->latest_tag, 64);
+            if (compare_semver_wide(res->latest_tag, APP_VERSION) > 0) {
+                res->has_update = TRUE;
+            }
+        }
+        /* Find matching architecture asset in assets array */
+        const char *assets = strstr(body, "\"assets\"");
+        if (assets) {
+            char name_pat[128];
+            snprintf(name_pat, sizeof(name_pat), "\"name\":\"%s\"", UPDATE_ASSET_NAME);
+            const char *hit = strstr(assets, name_pat);
+            if (!hit) {
+                snprintf(name_pat, sizeof(name_pat), "\"name\": \"%s\"", UPDATE_ASSET_NAME);
+                hit = strstr(assets, name_pat);
+            }
+            if (hit) {
+                /* Look back to object opening '{' to get numeric asset id, and forward to '}' for browser_download_url */
+                const char *obj_start = hit;
+                while (obj_start > assets && *obj_start != '{') obj_start--;
+                const char *obj_end = strchr(hit, '}');
+                json_extract_digits(obj_start, hit, "id", res->asset_id, sizeof(res->asset_id));
+                json_extract_string(hit, obj_end, "browser_download_url", res->download_url, sizeof(res->download_url));
+            }
+        }
+    }
+    if (body) free(body);
+
+    if (g_host_hwnd && IsWindow(g_host_hwnd)) {
+        PostMessageW(g_host_hwnd, WM_UPDATE_RESULT, 0, (LPARAM)res);
+    } else {
+        free(res);
+    }
+    InterlockedExchange(&g_update_in_progress, 0);
+    return 0;
+}
+
+static void start_update_check(BOOL manual) {
+    if (InterlockedCompareExchange(&g_update_in_progress, 1, 0) != 0) return;
+    HANDLE ht = CreateThread(NULL, 0, update_check_thread, manual ? (LPVOID)1 : NULL, 0, NULL);
+    if (ht) CloseHandle(ht);
+    else InterlockedExchange(&g_update_in_progress, 0);
+}
+
+/* -------------------------------------------------------------------------
  * Context Menu
  * ------------------------------------------------------------------------- */
 
@@ -1857,6 +2242,7 @@ static void show_context_menu(HWND owner, POINT pt) {
     AppendMenuW(hm, MF_STRING, ID_MENU_REFRESH,  L"Obnoviť pozíciu a farbu");
     AppendMenuW(hm, MF_STRING, ID_MENU_RELOAD,   L"Znovu načítať clock-pato.ini");
     AppendMenuW(hm, MF_STRING, ID_MENU_EDIT_INI, L"Otvoriť clock-pato.ini");
+    AppendMenuW(hm, MF_STRING, ID_MENU_UPDATE,   L"Skontrolovať aktualizácie...");
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hm, MF_STRING, ID_MENU_EXIT,     L"Ukončiť clock-pato");
 
@@ -1896,6 +2282,9 @@ static void show_context_menu(HWND owner, POINT pt) {
             break;
         case ID_MENU_EDIT_INI:
             ShellExecuteW(NULL, L"open", g_ini_path, NULL, NULL, SW_SHOWNORMAL);
+            break;
+        case ID_MENU_UPDATE:
+            start_update_check(TRUE);
             break;
         case ID_MENU_EXIT:
             PostQuitMessage(0);
@@ -2471,13 +2860,7 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
         DrawTextW(mem, titles[i], -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 
-    /* Live taskbar clock preview inside Card 0 */
-    RECT pb = g_sui.preview_box;
-    COLORREF tb_bg = g_light_theme ? RGB(218, 218, 218) : RGB(32, 32, 32);
-    COLORREF tb_fg = g_light_theme ? RGB(20, 20, 20) : RGB(248, 248, 248);
-    COLORREF tb_sub = g_light_theme ? RGB(68, 68, 68) : RGB(196, 196, 196);
-    draw_rounded_card(mem, &pb, dpi_scale(6, g_sui.dpi), tb_bg, g_sui.c_border);
-
+    /* Live taskbar clock preview inside Card 0 (dynamically sized to fit metrics + clock) */
     wchar_t f_l1[128] = {0}, f_l2[128] = {0}, f_m1[128] = {0}, f_m2[128] = {0};
     GetDlgItemTextW(hwnd, IDC_ED_LINE1, f_l1, 128);
     GetDlgItemTextW(hwnd, IDC_ED_LINE2, f_l2, 128);
@@ -2495,41 +2878,65 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
     format_line(f_m1, &st, pm1, 128);
     format_line(f_m2, &st, pm2, 128);
 
-    int px_right = pb.right - dpi_scale(10, g_sui.dpi);
     SelectObject(mem, g_sui.font_prev);
     SIZE s1 = {0}, s2 = {0};
     if (pl1[0]) GetTextExtentPoint32W(mem, pl1, (int)wcslen(pl1), &s1);
     if (pl2[0]) GetTextExtentPoint32W(mem, pl2, (int)wcslen(pl2), &s2);
     int clk_w = (s1.cx > s2.cx ? s1.cx : s2.cx) + dpi_scale(10, g_sui.dpi);
-    int clk_l = px_right - clk_w;
-    int mid_y = (pb.top + pb.bottom) / 2;
 
-    SetTextColor(mem, tb_fg);
-    RECT r1 = { clk_l, pb.top + dpi_scale(3, g_sui.dpi), px_right, mid_y + 1 };
-    RECT r2 = { clk_l, mid_y - 1, px_right, pb.bottom - dpi_scale(3, g_sui.dpi) };
-    DrawTextW(mem, pl1, -1, &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    DrawTextW(mem, pl2, -1, &r2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
+    int mw = 0;
     if (show_m) {
-        int sep_x = clk_l - dpi_scale(4, g_sui.dpi);
-        HPEN hsep = CreatePen(PS_SOLID, 1, g_light_theme ? RGB(180, 180, 180) : RGB(75, 75, 75));
-        HPEN op = (HPEN)SelectObject(mem, hsep);
-        MoveToEx(mem, sep_x, pb.top + dpi_scale(8, g_sui.dpi), NULL);
-        LineTo(mem, sep_x, pb.bottom - dpi_scale(8, g_sui.dpi));
-        SelectObject(mem, op);
-        DeleteObject(hsep);
-
         SelectObject(mem, g_sui.font_prev_m);
         SIZE sm1 = {0}, sm2 = {0};
         if (pm1[0]) GetTextExtentPoint32W(mem, pm1, (int)wcslen(pm1), &sm1);
         if (pm2[0]) GetTextExtentPoint32W(mem, pm2, (int)wcslen(pm2), &sm2);
-        int mw = (sm1.cx > sm2.cx ? sm1.cx : sm2.cx) + dpi_scale(10, g_sui.dpi);
-        int ml = sep_x - dpi_scale(4, g_sui.dpi) - mw;
-        SetTextColor(mem, tb_sub);
-        RECT rm1 = { ml, pb.top + dpi_scale(3, g_sui.dpi), sep_x - dpi_scale(4, g_sui.dpi), mid_y + 1 };
-        RECT rm2 = { ml, mid_y - 1, sep_x - dpi_scale(4, g_sui.dpi), pb.bottom - dpi_scale(3, g_sui.dpi) };
-        DrawTextW(mem, pm1, -1, &rm1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        DrawTextW(mem, pm2, -1, &rm2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        mw = (sm1.cx > sm2.cx ? sm1.cx : sm2.cx) + dpi_scale(10, g_sui.dpi);
+    }
+
+    RECT pb = g_sui.preview_box;
+    int need_w = clk_w + (show_m ? (mw + dpi_scale(12, g_sui.dpi)) : 0) + dpi_scale(16, g_sui.dpi);
+    int min_pb_w = dpi_scale(110, g_sui.dpi);
+    int max_pb_w = (g_sui.cards[0].right - g_sui.cards[0].left) - dpi_scale(175, g_sui.dpi);
+    if (need_w < min_pb_w) need_w = min_pb_w;
+    if (need_w > max_pb_w) need_w = max_pb_w;
+    pb.left = pb.right - need_w;
+
+    COLORREF tb_bg = g_light_theme ? RGB(218, 218, 218) : RGB(32, 32, 32);
+    COLORREF tb_fg = g_light_theme ? RGB(20, 20, 20) : RGB(248, 248, 248);
+    COLORREF tb_sub = g_light_theme ? RGB(42, 42, 42) : RGB(216, 216, 216);
+    draw_rounded_card(mem, &pb, dpi_scale(6, g_sui.dpi), tb_bg, g_sui.c_border);
+
+    int px_right = pb.right - dpi_scale(8, g_sui.dpi);
+    int clk_l = px_right - clk_w;
+    if (clk_l < pb.left + dpi_scale(6, g_sui.dpi)) clk_l = pb.left + dpi_scale(6, g_sui.dpi);
+    int mid_y = (pb.top + pb.bottom) / 2;
+
+    SelectObject(mem, g_sui.font_prev);
+    SetTextColor(mem, tb_fg);
+    RECT r1 = { clk_l, pb.top + dpi_scale(3, g_sui.dpi), px_right, mid_y + 1 };
+    RECT r2 = { clk_l, mid_y - 1, px_right, pb.bottom - dpi_scale(3, g_sui.dpi) };
+    DrawTextW(mem, pl1, -1, &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    DrawTextW(mem, pl2, -1, &r2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    if (show_m) {
+        int sep_x = clk_l - dpi_scale(4, g_sui.dpi);
+        if (sep_x > pb.left + dpi_scale(24, g_sui.dpi)) {
+            HPEN hsep = CreatePen(PS_SOLID, 1, g_light_theme ? RGB(180, 180, 180) : RGB(75, 75, 75));
+            HPEN op = (HPEN)SelectObject(mem, hsep);
+            MoveToEx(mem, sep_x, pb.top + dpi_scale(8, g_sui.dpi), NULL);
+            LineTo(mem, sep_x, pb.bottom - dpi_scale(8, g_sui.dpi));
+            SelectObject(mem, op);
+            DeleteObject(hsep);
+
+            SelectObject(mem, g_sui.font_prev_m);
+            int ml = sep_x - dpi_scale(4, g_sui.dpi) - mw;
+            if (ml < pb.left + dpi_scale(6, g_sui.dpi)) ml = pb.left + dpi_scale(6, g_sui.dpi);
+            SetTextColor(mem, tb_sub);
+            RECT rm1 = { ml, pb.top + dpi_scale(3, g_sui.dpi), sep_x - dpi_scale(4, g_sui.dpi), mid_y + 1 };
+            RECT rm2 = { ml, mid_y - 1, sep_x - dpi_scale(4, g_sui.dpi), pb.bottom - dpi_scale(3, g_sui.dpi) };
+            DrawTextW(mem, pm1, -1, &rm1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            DrawTextW(mem, pm2, -1, &rm2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
     }
 
     /* Live telemetry readout on the left side of Card 0 */
@@ -3060,6 +3467,9 @@ static LRESULT CALLBACK host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     g_last_bg_sample = 0;
                 }
                 update_all_clocks(FALSE);
+            } else if (wp == TIMER_UPDATE) {
+                KillTimer(hwnd, TIMER_UPDATE);
+                if (g_cfg.check_updates) start_update_check(FALSE);
             }
             return 0;
 
@@ -3086,9 +3496,56 @@ static LRESULT CALLBACK host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             open_settings_dialog();
             return 0;
 
+        case WM_UPDATE_RESULT: {
+            UpdateCheckResult *res = (UpdateCheckResult *)lp;
+            if (!res) return 0;
+            if (res->has_update) {
+                if (!res->manual) {
+                    wchar_t bmsg[256];
+                    swprintf(bmsg, 256,
+                        L"Dostupná nová verzia %s (máš %s).\nKlikni pravým na hodiny → Skontrolovať aktualizácie.",
+                        res->latest_tag, APP_VERSION);
+                    show_tray_balloon(L"clock-pato — nová verzia", bmsg);
+                } else {
+                    wchar_t q[512];
+                    swprintf(q, 512,
+                        L"Je dostupná nová verzia clock-pato %s (aktuálna: %s).\n\n"
+                        L"Chceš ju teraz stiahnuť, nahradiť aktuálny .exe súbor a reštartovať aplikáciu?",
+                        res->latest_tag, APP_VERSION);
+                    if (MessageBoxW(hwnd, q, L"clock-pato — Aktualizácia", MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDYES) {
+                        if (!perform_self_update(res)) {
+                            MessageBoxW(hwnd,
+                                L"Nepodarilo sa stiahnuť alebo nahradiť súbor. Skontroluj pripojenie alebo stiahni novú verziu ručne z GitHub Releases.",
+                                L"clock-pato — Chyba aktualizácie", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+                        }
+                    }
+                }
+            } else if (res->manual) {
+                if (res->http_status == 200) {
+                    wchar_t okm[256];
+                    swprintf(okm, 256, L"Používaš najnovšiu verziu clock-pato (%s).", APP_VERSION);
+                    MessageBoxW(hwnd, okm, L"clock-pato — Aktualizácie", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+                } else if (res->http_status == 404 || res->http_status == 401 || res->http_status == 403) {
+                    MessageBoxW(hwnd,
+                        L"Nepodarilo sa načítať GitHub Releases (HTTP 404/401).\n\n"
+                        L"Ak je repozitár pato7/clock-pato súkromný (private), pridaj do clock-pato.ini riadok:\n"
+                        L"github_token=ghp_...\n"
+                        L"(alebo prepni repozitár na public).",
+                        L"clock-pato — Aktualizácie", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+                } else {
+                    wchar_t errm[256];
+                    swprintf(errm, 256, L"Kontrola aktualizácií zlyhala (HTTP %lu). Skontroluj internetové pripojenie.", res->http_status);
+                    MessageBoxW(hwnd, errm, L"clock-pato — Aktualizácie", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+                }
+            }
+            free(res);
+            return 0;
+        }
+
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_TICK);
             KillTimer(hwnd, TIMER_LAYOUT);
+            KillTimer(hwnd, TIMER_UPDATE);
             if (g_tray_added) {
                 NOTIFYICONDATAW nid = { .cbSize = sizeof(nid), .hWnd = hwnd, .uID = 1 };
                 Shell_NotifyIconW(NIM_DELETE, &nid);
@@ -3106,16 +3563,29 @@ static LRESULT CALLBACK host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
  * ------------------------------------------------------------------------- */
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, LPWSTR cmdline, int show) {
-    (void)hprev; (void)cmdline; (void)show;
+    (void)hprev; (void)show;
     g_hinst = hinst;
 
-    HANDLE hMutex = CreateMutexW(NULL, TRUE, L"Local\\clock-pato-singleton");
-    if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND existing = FindWindowW(L"ClockPatoHost", NULL);
-        if (existing) PostMessageW(existing, WM_SHOW_SETTINGS, 0, 0);
-        CloseHandle(hMutex);
-        return 0;
+    BOOL is_updated_relaunch = (cmdline && wcsstr(cmdline, L"--updated") != NULL);
+    HANDLE hMutex = NULL;
+    for (int attempt = 0; attempt < (is_updated_relaunch ? 15 : 1); attempt++) {
+        hMutex = CreateMutexW(NULL, TRUE, L"Local\\clock-pato-singleton");
+        if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(hMutex);
+            hMutex = NULL;
+            if (is_updated_relaunch) {
+                Sleep(200);
+                continue;
+            }
+            HWND existing = FindWindowW(L"ClockPatoHost", NULL);
+            if (existing) PostMessageW(existing, WM_SHOW_SETTINGS, 0, 0);
+            return 0;
+        }
+        break;
     }
+    if (!hMutex) return 0;
+
+    cleanup_old_update_binary();
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -3170,6 +3640,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, LPWSTR cmdline, int show) 
     rebuild_clocks();
     schedule_next_second_tick();
     SetTimer(g_host_hwnd, TIMER_LAYOUT, 250, NULL);
+    if (g_cfg.check_updates) SetTimer(g_host_hwnd, TIMER_UPDATE, 15000, NULL);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {

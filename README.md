@@ -56,6 +56,8 @@ Súbor `clock-pato.ini` leží priamo vedľa `.exe` (vzor je v [`clock-pato.exam
 | `metrics_line1` | `{ram_used}/{ram_total}G` | 1. riadok widgetu metrík |
 | `metrics_line2` | `{power}` | 2. riadok widgetu metrík |
 | `hwinfo_sensor` | *(prázdne)* | Názov wattového senzora v HWiNFO (napr. `System`; prázdne = automatický výber) |
+| `check_updates` | `1` | Automatická kontrola nových vydaní na GitHub Releases po štarte (`1` / `0`) |
+| `github_token` | *(prázdne)* | Voliteľný GitHub PAT token (potrebný len pre privátny repozitár; alternatíva: env `CLOCK_PATO_GH_TOKEN`) |
 
 ### Formátovacie značky času a dátumu (`line1`, `line2`)
 
