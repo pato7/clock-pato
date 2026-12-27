@@ -88,6 +88,7 @@
 #define IDC_BTN_SAVE     3018
 #define IDC_BTN_CLOSE    3019
 #define IDC_LBL_STATUS   3020
+#define IDC_CB_MPOS      3021
 
 typedef enum {
     MON_ALL       = 0,
@@ -100,6 +101,11 @@ typedef enum {
     CLICK_COPY     = 1,
     CLICK_NONE     = 2
 } LeftClickMode;
+
+typedef enum {
+    METRICS_POS_RIGHT = 0,
+    METRICS_POS_LEFT  = 1
+} MetricsPos;
 
 typedef struct {
     wchar_t       line1[128];
@@ -118,6 +124,7 @@ typedef struct {
     BOOL          tray_icon;
     BOOL          hide_fullscreen;
     BOOL          show_metrics;
+    MetricsPos    metrics_pos;
     wchar_t       metrics_line1[128];
     wchar_t       metrics_line2[128];
     wchar_t       hwinfo_sensor[128];
@@ -370,6 +377,7 @@ static void set_default_config(Config *c) {
     c->tray_icon = TRUE;
     c->hide_fullscreen = TRUE;
     c->show_metrics = FALSE;
+    c->metrics_pos = METRICS_POS_RIGHT;
     wcsncpy(c->metrics_line1, L"{ram_used}/{ram_total}G", 127);
     wcsncpy(c->metrics_line2, L"{power}", 127);
     c->hwinfo_sensor[0] = L'\0';
@@ -414,6 +422,8 @@ static void save_config(void) {
     WritePrivateProfileStringW(L"General", L"tray_icon", g_cfg.tray_icon ? L"1" : L"0", g_ini_path);
     WritePrivateProfileStringW(L"General", L"hide_fullscreen", g_cfg.hide_fullscreen ? L"1" : L"0", g_ini_path);
     WritePrivateProfileStringW(L"General", L"show_metrics", g_cfg.show_metrics ? L"1" : L"0", g_ini_path);
+    WritePrivateProfileStringW(L"General", L"metrics_position",
+        (g_cfg.metrics_pos == METRICS_POS_LEFT) ? L"left" : L"right", g_ini_path);
     WritePrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_ini_path);
     WritePrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_ini_path);
     WritePrivateProfileStringW(L"General", L"hwinfo_sensor", g_cfg.hwinfo_sensor, g_ini_path);
@@ -456,6 +466,9 @@ static void load_config(void) {
     g_cfg.tray_icon = GetPrivateProfileIntW(L"General", L"tray_icon", 1, g_ini_path) != 0;
     g_cfg.hide_fullscreen = GetPrivateProfileIntW(L"General", L"hide_fullscreen", 1, g_ini_path) != 0;
     g_cfg.show_metrics = GetPrivateProfileIntW(L"General", L"show_metrics", 0, g_ini_path) != 0;
+    GetPrivateProfileStringW(L"General", L"metrics_position", L"right", tmp, 128, g_ini_path);
+    if (_wcsicmp(tmp, L"left") == 0 || wcscmp(tmp, L"1") == 0) g_cfg.metrics_pos = METRICS_POS_LEFT;
+    else g_cfg.metrics_pos = METRICS_POS_RIGHT;
     GetPrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_cfg.metrics_line1, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_cfg.metrics_line2, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"hwinfo_sensor", L"", g_cfg.hwinfo_sensor, 128, g_ini_path);
@@ -1555,6 +1568,8 @@ typedef struct {
     int  tray_w;
     int  mw;
     int  gap;
+    BOOL from_left;
+    int  left_anchor;
     int  right_anchor;
     BOOL moved;
 } MetricsAvoidCtx;
@@ -1575,20 +1590,34 @@ static BOOL CALLBACK enum_tray_children_avoid(HWND hwnd, LPARAM lp) {
     if (wcscmp(cls, L"ReBarWindow32") == 0 ||
         wcscmp(cls, L"MSTaskSwWClass") == 0 ||
         wcscmp(cls, L"MSTaskListWClass") == 0 ||
+        wcscmp(cls, L"TrayNotifyWnd") == 0 ||
         wcscmp(cls, L"TrayDummySearchControl") == 0 ||
         wcsstr(cls, L"DesktopWindow") != NULL ||
         wcsstr(cls, L"Xaml") != NULL) {
         return TRUE;
     }
 
-    int cand_l = ctx->right_anchor - ctx->mw;
-    int cand_r = ctx->right_anchor;
-    /* If this taskbar widget overlaps [cand_l, cand_r], shift left of it */
-    if (r.right > cand_l && r.left < cand_r + ctx->gap) {
-        int new_anchor = r.left - ctx->gap;
-        if (new_anchor < ctx->right_anchor) {
-            ctx->right_anchor = new_anchor;
-            ctx->moved = TRUE;
+    if (ctx->from_left) {
+        int cand_l = ctx->left_anchor;
+        int cand_r = ctx->left_anchor + ctx->mw;
+        /* If this taskbar widget overlaps [cand_l, cand_r], shift right of it */
+        if (r.left < cand_r && r.right > cand_l - ctx->gap) {
+            int new_anchor = r.right + ctx->gap;
+            if (new_anchor > ctx->left_anchor) {
+                ctx->left_anchor = new_anchor;
+                ctx->moved = TRUE;
+            }
+        }
+    } else {
+        int cand_l = ctx->right_anchor - ctx->mw;
+        int cand_r = ctx->right_anchor;
+        /* If this taskbar widget overlaps [cand_l, cand_r], shift left of it */
+        if (r.right > cand_l && r.left < cand_r + ctx->gap) {
+            int new_anchor = r.left - ctx->gap;
+            if (new_anchor < ctx->right_anchor) {
+                ctx->right_anchor = new_anchor;
+                ctx->moved = TRUE;
+            }
         }
     }
     return TRUE;
@@ -1601,7 +1630,9 @@ static BOOL compute_metrics_rect(ClockInstance *ci, RECT *out_rect) {
 
     HWND notify = FindWindowExW(ci->tray_hwnd, NULL, L"TrayNotifyWnd", NULL);
     RECT nr = {0};
-    if (!notify || !GetWindowRect(notify, &nr) || nr.left <= tr.left + 80) return FALSE;
+    if (g_cfg.metrics_pos == METRICS_POS_RIGHT) {
+        if (!notify || !GetWindowRect(notify, &nr) || nr.left <= tr.left + 80) return FALSE;
+    }
 
     HDC hdc = GetDC(ci->hwnd_metrics ? ci->hwnd_metrics : ci->hwnd);
     SIZE sm1 = {0}, sm2 = {0};
@@ -1621,11 +1652,36 @@ static BOOL compute_metrics_rect(ClockInstance *ci, RECT *out_rect) {
     int margin_v = dpi_scale(3, ci->dpi);
     int off_y = dpi_scale(g_cfg.offset_y, ci->dpi);
 
+    if (g_cfg.metrics_pos == METRICS_POS_LEFT) {
+        MetricsAvoidCtx ctx = {
+            .notify_hwnd  = notify,
+            .tray_w       = tr.right - tr.left,
+            .mw           = mw,
+            .gap          = gap,
+            .from_left    = TRUE,
+            .left_anchor  = tr.left + dpi_scale(4, ci->dpi),
+            .right_anchor = 0,
+            .moved        = FALSE
+        };
+        for (int pass = 0; pass < 4; pass++) {
+            ctx.moved = FALSE;
+            EnumChildWindows(ci->tray_hwnd, enum_tray_children_avoid, (LPARAM)&ctx);
+            if (!ctx.moved) break;
+        }
+        out_rect->left   = ctx.left_anchor;
+        out_rect->right  = out_rect->left + mw;
+        out_rect->top    = tr.top + margin_v + off_y;
+        out_rect->bottom = tr.bottom - margin_v + off_y;
+        return (out_rect->right < tr.right - dpi_scale(120, ci->dpi));
+    }
+
     MetricsAvoidCtx ctx = {
         .notify_hwnd  = notify,
         .tray_w       = tr.right - tr.left,
         .mw           = mw,
         .gap          = gap,
+        .from_left    = FALSE,
+        .left_anchor  = 0,
         .right_anchor = nr.left - gap,
         .moved        = FALSE
     };
@@ -2340,6 +2396,7 @@ static void apply_control_theme(HWND ctrl, const wchar_t *theme_name) {
 
 static void update_metrics_controls_enabled(HWND dlg) {
     BOOL en = get_chk_state(dlg, IDC_CHK_METRICS);
+    EnableWindow(GetDlgItem(dlg, IDC_CB_MPOS), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE1), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE2), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_HWINFO), en);
@@ -2370,6 +2427,8 @@ static void read_settings_from_ui(HWND dlg) {
     g_cfg.hide_fullscreen = get_chk_state(dlg, IDC_CHK_FULLSCR);
     g_cfg.tray_icon       = get_chk_state(dlg, IDC_CHK_TRAY);
     g_cfg.show_metrics    = get_chk_state(dlg, IDC_CHK_METRICS);
+    int mpos_idx = (int)SendDlgItemMessageW(dlg, IDC_CB_MPOS, CB_GETCURSEL, 0, 0);
+    g_cfg.metrics_pos = (mpos_idx == 1) ? METRICS_POS_LEFT : METRICS_POS_RIGHT;
 
     GetDlgItemTextW(dlg, IDC_ED_MLINE1, g_cfg.metrics_line1, 128);
     GetDlgItemTextW(dlg, IDC_ED_MLINE2, g_cfg.metrics_line2, 128);
@@ -2782,8 +2841,19 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             g_sui.cards[3].right = pad + card_w;
             y += dpi_scale(34, dpi);
 
-            ADD_CHK(IDC_CHK_METRICS, L"Zobraziť RAM a spotrebu priamo vedľa hodín", g_cfg.show_metrics, in_l, y, in_r - in_l);
+            ADD_CHK(IDC_CHK_METRICS, L"Zobraziť RAM a spotrebu na taskbare", g_cfg.show_metrics, in_l, y, in_r - in_l);
             y += dpi_scale(28, dpi);
+
+            ADD_LBL(L"Pozícia metrík:", y);
+            HWND cb_mpos = CreateWindowW(L"COMBOBOX", NULL,
+                WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
+                col2_x, y, col2_w, dpi_scale(100, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_MPOS, g_hinst, NULL);
+            SendMessageW(cb_mpos, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
+            if (g_sui.dark) apply_control_theme(cb_mpos, L"DarkMode_CFD");
+            SendMessageW(cb_mpos, CB_ADDSTRING, 0, (LPARAM)L"Vľavo od tray (vpravo)");
+            SendMessageW(cb_mpos, CB_ADDSTRING, 0, (LPARAM)L"Ľavý okraj taskbaru");
+            SendMessageW(cb_mpos, CB_SETCURSEL, (WPARAM)g_cfg.metrics_pos, 0);
+            y += rh;
 
             ADD_LBL(L"Metriky 1. riadok:", y);
             ADD_EDIT(IDC_ED_MLINE1, g_cfg.metrics_line1, col2_x, y, col2_w);
