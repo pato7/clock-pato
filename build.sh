@@ -40,7 +40,7 @@ for target in \
     "$BIN/${TRIPLE}-clang" -O2 -Wall -Wextra -mwindows -municode -DUNICODE -D_UNICODE \
       -DAPP_VERSION="L\"${APP_VER}\"" \
       "$SCRIPT_DIR/clock_pato.c" "$RES" \
-      -ldwmapi -luxtheme -lgdi32 -luser32 -lshell32 -ladvapi32 -lpowrprof -lcomctl32 -lole32 -loleaut32 -luuid -lpdh \
+      -ldwmapi -luxtheme -lgdi32 -luser32 -lshell32 -ladvapi32 -lpowrprof -lcomctl32 -lole32 -loleaut32 -luuid -lpdh -lwinhttp \
       -o "$SCRIPT_DIR/build/$OUT"
     rm -f "$RES"
   fi
