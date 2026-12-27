@@ -27,6 +27,7 @@ Stačí stiahnuť príslušný `.exe` do ľubovoľného priečinka a spustiť �
   - **Teplota CPU/SoC** a **otáčky ventilátora:** prioritne z HWiNFO Gadgetu, natívny fallback cez Windows Thermal Zones (`pdh.dll`) a ASUS ACPI (`\\.\ATKACPI` DSTS `0x00110013`) bez administrátorských práv.
   - Všetky dostupné metriky aj zapnuté HWiNFO Gadget senzory sa vždy zobrazujú v tooltipe po prejdení myšou.
 - **Moderné Nastavenia (Windows 11):** ComCtl32 v6 manifest (`clock_pato.manifest`), svetlý/tmavý režim podľa systému, kartový layout so živým náhľadom hodín a telemetrie, dynamický výpočet rozmerov pre ľubovoľné DPI.
+- **Automatické aktualizácie (portable self-update):** po štarte na pozadí skontroluje GitHub Releases a pri novšej verzii upozorní notifikáciou; cez **Pravý klik → Skontrolovať aktualizácie...** dokáže stiahnuť novú binárku pre správnu architektúru (`ARM64` / `x64`), bezpečne nahradiť bežiaci `.exe` súbor a automaticky sa reštartovať.
 - **Ovládanie:** ľavý klik na hodiny otvorí Windows Kalendár (`Win+N`, konfigurovateľné), stredný klik skopíruje čas a dátum, pravý klik otvorí kontextové menu.
 
 ## Konfigurácia (`clock-pato.ini`)
@@ -57,7 +58,6 @@ Súbor `clock-pato.ini` leží priamo vedľa `.exe` (vzor je v [`clock-pato.exam
 | `metrics_line2` | `{power}` | 2. riadok widgetu metrík |
 | `hwinfo_sensor` | *(prázdne)* | Názov wattového senzora v HWiNFO (napr. `System`; prázdne = automatický výber) |
 | `check_updates` | `1` | Automatická kontrola nových vydaní na GitHub Releases po štarte (`1` / `0`) |
-| `github_token` | *(prázdne)* | Voliteľný GitHub PAT token (potrebný len pre privátny repozitár; alternatíva: env `CLOCK_PATO_GH_TOKEN`) |
 
 ### Formátovacie značky času a dátumu (`line1`, `line2`)
 
