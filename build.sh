@@ -22,6 +22,11 @@ if [ ! -f "$SCRIPT_DIR/clock_pato.ico" ]; then
   python3 "$SCRIPT_DIR/generate_icon.py"
 fi
 
+IFS='.' read -r VER_MAJOR VER_MINOR VER_PATCH <<< "${BASE_VER%%-*}"
+VER_MAJOR="${VER_MAJOR:-0}"
+VER_MINOR="${VER_MINOR:-1}"
+VER_PATCH="${VER_PATCH:-0}"
+
 for target in \
   "aarch64-w64-mingw32:clock-pato-arm64.exe" \
   "x86_64-w64-mingw32:clock-pato-x64.exe"; do
@@ -29,11 +34,13 @@ for target in \
   OUT="${target##*:}"
   if [ -x "$BIN/${TRIPLE}-clang" ]; then
     RES="$SCRIPT_DIR/build/clock_pato_${TRIPLE}.res"
-    "$BIN/${TRIPLE}-windres" "$SCRIPT_DIR/clock_pato.rc" -O coff -o "$RES"
+    "$BIN/${TRIPLE}-windres" \
+      -DVER_MAJOR="$VER_MAJOR" -DVER_MINOR="$VER_MINOR" -DVER_PATCH="$VER_PATCH" \
+      "$SCRIPT_DIR/clock_pato.rc" -O coff -o "$RES"
     "$BIN/${TRIPLE}-clang" -O2 -Wall -Wextra -mwindows -municode -DUNICODE -D_UNICODE \
       -DAPP_VERSION="L\"${APP_VER}\"" \
       "$SCRIPT_DIR/clock_pato.c" "$RES" \
-      -ldwmapi -lgdi32 -luser32 -lshell32 -ladvapi32 -lpowrprof -lcomctl32 -lole32 -loleaut32 -luuid -lpdh \
+      -ldwmapi -luxtheme -lgdi32 -luser32 -lshell32 -ladvapi32 -lpowrprof -lcomctl32 -lole32 -loleaut32 -luuid -lpdh \
       -o "$SCRIPT_DIR/build/$OUT"
     rm -f "$RES"
   fi

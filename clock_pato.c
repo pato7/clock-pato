@@ -25,6 +25,7 @@
 #include <initguid.h>
 #include <uiautomation.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commctrl.h>
@@ -2378,22 +2379,6 @@ static BOOL get_chk_state(HWND dlg, int id) {
     return h ? (GetWindowLongPtrW(h, GWLP_USERDATA) != 0) : FALSE;
 }
 
-static void apply_control_theme(HWND ctrl, const wchar_t *theme_name) {
-    typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
-    static PFN_SetWindowTheme pSetWindowTheme = NULL;
-    static BOOL tried = FALSE;
-    if (!tried) {
-        tried = TRUE;
-        HMODULE hux = LoadLibraryW(L"uxtheme.dll");
-        if (hux) {
-            pSetWindowTheme = (PFN_SetWindowTheme)(void *)GetProcAddress(hux, "SetWindowTheme");
-        }
-    }
-    if (pSetWindowTheme && ctrl) {
-        pSetWindowTheme(ctrl, theme_name, NULL);
-    }
-}
-
 static void update_metrics_controls_enabled(HWND dlg) {
     BOOL en = get_chk_state(dlg, IDC_CHK_METRICS);
     EnableWindow(GetDlgItem(dlg, IDC_CB_MPOS), en);
@@ -2785,7 +2770,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
                 col2_x, y, col2_w, dpi_scale(120, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_MONITORS, g_hinst, NULL);
             SendMessageW(cb_mon, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
-            if (g_sui.dark) apply_control_theme(cb_mon, L"DarkMode_CFD");
+            if (g_sui.dark) SetWindowTheme(cb_mon, L"DarkMode_CFD", NULL);
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Všetky monitory");
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Len hlavný monitor");
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Len sekundárne monitory");
@@ -2797,7 +2782,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
                 col2_x, y, col2_w, dpi_scale(120, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_LCLICK, g_hinst, NULL);
             SendMessageW(cb_clk, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
-            if (g_sui.dark) apply_control_theme(cb_clk, L"DarkMode_CFD");
+            if (g_sui.dark) SetWindowTheme(cb_clk, L"DarkMode_CFD", NULL);
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Windows Kalendár (Win+N)");
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Kopírovať čas a dátum");
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Nič");
@@ -2849,7 +2834,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
                 col2_x, y, col2_w, dpi_scale(100, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_MPOS, g_hinst, NULL);
             SendMessageW(cb_mpos, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
-            if (g_sui.dark) apply_control_theme(cb_mpos, L"DarkMode_CFD");
+            if (g_sui.dark) SetWindowTheme(cb_mpos, L"DarkMode_CFD", NULL);
             SendMessageW(cb_mpos, CB_ADDSTRING, 0, (LPARAM)L"Vľavo od tray (vpravo)");
             SendMessageW(cb_mpos, CB_ADDSTRING, 0, (LPARAM)L"Ľavý okraj taskbaru");
             SendMessageW(cb_mpos, CB_SETCURSEL, (WPARAM)g_cfg.metrics_pos, 0);
