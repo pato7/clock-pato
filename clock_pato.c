@@ -2312,8 +2312,34 @@ typedef struct {
 
 static SettingsUiState g_sui;
 
+static BOOL is_chk_id(int id) {
+    return (id == IDC_CHK_FULLSCR || id == IDC_CHK_TRAY ||
+            id == IDC_CHK_AUTOST || id == IDC_CHK_METRICS);
+}
+
+static BOOL get_chk_state(HWND dlg, int id) {
+    HWND h = GetDlgItem(dlg, id);
+    return h ? (GetWindowLongPtrW(h, GWLP_USERDATA) != 0) : FALSE;
+}
+
+static void apply_control_theme(HWND ctrl, const wchar_t *theme_name) {
+    typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
+    static PFN_SetWindowTheme pSetWindowTheme = NULL;
+    static BOOL tried = FALSE;
+    if (!tried) {
+        tried = TRUE;
+        HMODULE hux = LoadLibraryW(L"uxtheme.dll");
+        if (hux) {
+            pSetWindowTheme = (PFN_SetWindowTheme)(void *)GetProcAddress(hux, "SetWindowTheme");
+        }
+    }
+    if (pSetWindowTheme && ctrl) {
+        pSetWindowTheme(ctrl, theme_name, NULL);
+    }
+}
+
 static void update_metrics_controls_enabled(HWND dlg) {
-    BOOL en = (SendDlgItemMessageW(dlg, IDC_CHK_METRICS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL en = get_chk_state(dlg, IDC_CHK_METRICS);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE1), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE2), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_HWINFO), en);
@@ -2341,15 +2367,15 @@ static void read_settings_from_ui(HWND dlg) {
     int clk_idx = (int)SendDlgItemMessageW(dlg, IDC_CB_LCLICK, CB_GETCURSEL, 0, 0);
     g_cfg.left_click = (clk_idx == 1) ? CLICK_COPY : (clk_idx == 2) ? CLICK_NONE : CLICK_CALENDAR;
 
-    g_cfg.hide_fullscreen = (SendDlgItemMessageW(dlg, IDC_CHK_FULLSCR, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    g_cfg.tray_icon       = (SendDlgItemMessageW(dlg, IDC_CHK_TRAY, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    g_cfg.show_metrics    = (SendDlgItemMessageW(dlg, IDC_CHK_METRICS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    g_cfg.hide_fullscreen = get_chk_state(dlg, IDC_CHK_FULLSCR);
+    g_cfg.tray_icon       = get_chk_state(dlg, IDC_CHK_TRAY);
+    g_cfg.show_metrics    = get_chk_state(dlg, IDC_CHK_METRICS);
 
     GetDlgItemTextW(dlg, IDC_ED_MLINE1, g_cfg.metrics_line1, 128);
     GetDlgItemTextW(dlg, IDC_ED_MLINE2, g_cfg.metrics_line2, 128);
     GetDlgItemTextW(dlg, IDC_ED_HWINFO, g_cfg.hwinfo_sensor, 128);
 
-    BOOL autostart = (SendDlgItemMessageW(dlg, IDC_CHK_AUTOST, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL autostart = get_chk_state(dlg, IDC_CHK_AUTOST);
     set_autostart_enabled(autostart);
 }
 
@@ -2413,7 +2439,7 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
     GetDlgItemTextW(hwnd, IDC_ED_LINE2, f_l2, 128);
     GetDlgItemTextW(hwnd, IDC_ED_MLINE1, f_m1, 128);
     GetDlgItemTextW(hwnd, IDC_ED_MLINE2, f_m2, 128);
-    BOOL show_m = (SendDlgItemMessageW(hwnd, IDC_CHK_METRICS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL show_m = get_chk_state(hwnd, IDC_CHK_METRICS);
 
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -2518,6 +2544,55 @@ static void draw_modern_button(const DRAWITEMSTRUCT *dis) {
     SelectObject(dis->hDC, old_f);
 }
 
+static void draw_modern_checkbox(const DRAWITEMSTRUCT *dis) {
+    BOOL checked = (GetWindowLongPtrW(dis->hwndItem, GWLP_USERDATA) != 0);
+    BOOL pressed = (dis->itemState & ODS_SELECTED) != 0;
+    BOOL focused = (dis->itemState & ODS_FOCUS) != 0;
+
+    HBRUSH bg_br = CreateSolidBrush(g_sui.c_card);
+    FillRect(dis->hDC, &dis->rcItem, bg_br);
+    DeleteObject(bg_br);
+
+    int h = dis->rcItem.bottom - dis->rcItem.top;
+    int box = dpi_scale(16, g_sui.dpi);
+    int bx = dis->rcItem.left + dpi_scale(1, g_sui.dpi);
+    int by = dis->rcItem.top + (h - box) / 2;
+    RECT br = { bx, by, bx + box, by + box };
+
+    COLORREF fill, border;
+    if (checked) {
+        fill = pressed ? adjust_color(g_sui.c_accent, g_sui.dark ? -20 : 18) : g_sui.c_accent;
+        border = fill;
+    } else {
+        fill = pressed ? adjust_color(g_sui.c_edit_bg, g_sui.dark ? 14 : -12) : g_sui.c_edit_bg;
+        border = focused ? g_sui.c_accent : (g_sui.dark ? RGB(138, 138, 138) : RGB(118, 118, 118));
+    }
+
+    draw_rounded_card(dis->hDC, &br, dpi_scale(4, g_sui.dpi), fill, border);
+
+    if (checked) {
+        int pen_w = dpi_scale(2, g_sui.dpi);
+        if (pen_w < 2) pen_w = 2;
+        HPEN chk_pen = CreatePen(PS_SOLID, pen_w, g_sui.c_accent_txt);
+        HPEN old_p = (HPEN)SelectObject(dis->hDC, chk_pen);
+        MoveToEx(dis->hDC, bx + box * 24 / 100, by + box * 52 / 100, NULL);
+        LineTo(dis->hDC,   bx + box * 43 / 100, by + box * 72 / 100);
+        LineTo(dis->hDC,   bx + box * 78 / 100, by + box * 30 / 100);
+        SelectObject(dis->hDC, old_p);
+        DeleteObject(chk_pen);
+    }
+
+    wchar_t label[128] = {0};
+    GetWindowTextW(dis->hwndItem, label, 128);
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, g_sui.c_text);
+    HFONT old_f = (HFONT)SelectObject(dis->hDC, g_sui.font_body);
+    RECT tr = dis->rcItem;
+    tr.left = br.right + dpi_scale(8, g_sui.dpi);
+    DrawTextW(dis->hDC, label, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dis->hDC, old_f);
+}
+
 static void destroy_settings_resources(void) {
     if (g_sui.font_body)   { DeleteObject(g_sui.font_body);   g_sui.font_body = NULL; }
     if (g_sui.font_bold)   { DeleteObject(g_sui.font_bold);   g_sui.font_bold = NULL; }
@@ -2584,10 +2659,10 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_cfg.font_name);
 
             int pad = dpi_scale(14, dpi);
-            int card_w = dpi_scale(480, dpi);
+            int card_w = dpi_scale(510, dpi);
             int in_l = pad + dpi_scale(14, dpi);
             int in_r = pad + card_w - dpi_scale(14, dpi);
-            int col2_x = in_l + dpi_scale(180, dpi);
+            int col2_x = in_l + dpi_scale(194, dpi);
             int col2_w = in_r - col2_x;
             int rh = dpi_scale(30, dpi);
             int eh = dpi_scale(24, dpi);
@@ -2596,7 +2671,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
             #define ADD_LBL(txt, yy) do { \
                 HWND h = CreateWindowW(L"STATIC", txt, WS_CHILD|WS_VISIBLE|SS_CENTERIMAGE, \
-                    in_l, (yy), dpi_scale(172, dpi), eh, hwnd, NULL, g_hinst, NULL); \
+                    in_l, (yy), dpi_scale(186, dpi), eh, hwnd, NULL, g_hinst, NULL); \
                 SendMessageW(h, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE); \
             } while (0)
 
@@ -2610,10 +2685,9 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
             #define ADD_CHK(id, txt, chk, xx, yy, ww) do { \
                 HWND h = CreateWindowW(L"BUTTON", txt, \
-                    WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX, \
+                    WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW, \
                     (xx), (yy), (ww), dpi_scale(22, dpi), hwnd, (HMENU)(INT_PTR)(id), g_hinst, NULL); \
-                SendMessageW(h, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE); \
-                SendMessageW(h, BM_SETCHECK, (chk) ? BST_CHECKED : BST_UNCHECKED, 0); \
+                SetWindowLongPtrW(h, GWLP_USERDATA, (chk) ? 1 : 0); \
             } while (0)
 
             /* Card 0: Live Preview */
@@ -2652,6 +2726,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
                 col2_x, y, col2_w, dpi_scale(120, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_MONITORS, g_hinst, NULL);
             SendMessageW(cb_mon, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
+            if (g_sui.dark) apply_control_theme(cb_mon, L"DarkMode_CFD");
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Všetky monitory");
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Len hlavný monitor");
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Len sekundárne monitory");
@@ -2663,6 +2738,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
                 col2_x, y, col2_w, dpi_scale(120, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_LCLICK, g_hinst, NULL);
             SendMessageW(cb_clk, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
+            if (g_sui.dark) apply_control_theme(cb_clk, L"DarkMode_CFD");
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Windows Kalendár (Win+N)");
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Kopírovať čas a dátum");
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Nič");
@@ -2723,10 +2799,10 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
             HWND hst = CreateWindowW(L"STATIC",
                 L"Bez jednotiek: {ram_used} {w} {temp} {rpm} {rpm_k} {hw_val:X} | S jedn.: {power} {cpu_temp} {fan}",
-                WS_CHILD|WS_VISIBLE, in_l, y, in_r - in_l, dpi_scale(18, dpi),
+                WS_CHILD|WS_VISIBLE, in_l, y, in_r - in_l, dpi_scale(30, dpi),
                 hwnd, (HMENU)(INT_PTR)IDC_LBL_STATUS, g_hinst, NULL);
             SendMessageW(hst, WM_SETFONT, (WPARAM)g_sui.font_small, TRUE);
-            y += dpi_scale(24, dpi);
+            y += dpi_scale(34, dpi);
             g_sui.cards[3].bottom = y;
             y += dpi_scale(14, dpi);
 
@@ -2773,7 +2849,11 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         case WM_DRAWITEM: {
             const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
             if (dis && dis->CtlType == ODT_BUTTON) {
-                draw_modern_button(dis);
+                if (is_chk_id((int)dis->CtlID)) {
+                    draw_modern_checkbox(dis);
+                } else {
+                    draw_modern_button(dis);
+                }
                 return TRUE;
             }
             break;
@@ -2808,9 +2888,17 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         case WM_COMMAND: {
             int id = LOWORD(wp);
             int code = HIWORD(wp);
-            if (id == IDC_CHK_METRICS && code == BN_CLICKED) {
-                update_metrics_controls_enabled(hwnd);
-                InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
+            if (is_chk_id(id) && code == BN_CLICKED) {
+                HWND hchk = GetDlgItem(hwnd, id);
+                if (hchk) {
+                    LONG_PTR cur = GetWindowLongPtrW(hchk, GWLP_USERDATA);
+                    SetWindowLongPtrW(hchk, GWLP_USERDATA, cur ? 0 : 1);
+                    InvalidateRect(hchk, NULL, FALSE);
+                }
+                if (id == IDC_CHK_METRICS) {
+                    update_metrics_controls_enabled(hwnd);
+                    InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
+                }
                 return 0;
             }
             if (code == EN_CHANGE && (id == IDC_ED_LINE1 || id == IDC_ED_LINE2 ||

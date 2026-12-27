@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Fixed native Windows 11 clock alignment on builds with split clock/notification buttons (`SystemTray.OmniButtonLeft` / `SystemTray.OmniButtonRight`) where searching only for `SystemTray.OmniButton` failed and fell back to a fixed right offset, exposing the native date on the left and covering the notification bell.
 - Replaced single-element `SystemTray.OmniButton` UIA lookup with a single-pass `RawViewWalker` traversal supporting `TimeInnerTextBlock`/`DateInnerTextBlock`, `SystemTray.DateTimeIconContent`, `SystemTray.OmniButtonLeft`, `NotificationCenterButton`, `ClockButton`, `SystemTray.OmniButton`, and Win32 `TrayClockWClass`/`ClockButton`, plus automatic left/right sibling button boundary clamping (so extra padding does not overlap the battery or notification bell icons).
+- Fixed Settings dialog Dark Mode rendering: owner-drawn rounded Fluent checkboxes (replacing light-themed ComCtl32 black-on-dark labels and white unchecked boxes), native `DarkMode_CFD` theming for ComboBoxes, and wider card/label layout so labels and metric hints are not clipped.
 
 ## [0.1.1] - 2026-12-26
 
