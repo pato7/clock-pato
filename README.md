@@ -52,6 +52,7 @@ Súbor `clock-pato.ini` leží priamo vedľa `.exe` (vzor je v [`clock-pato.exam
 | `tray_icon` | `1` | Zobraziť ikonu v systémovej lište (`1` / `0`) |
 | `hide_fullscreen` | `1` | Automaticky skryť pri fullscreen aplikácii na danom monitore (`1` / `0`) |
 | `show_metrics` | `0` | Zobraziť widget RAM/spotreby na taskbare (`1` / `0`; tooltip funguje vždy) |
+| `metrics_position` | `right` | Pozícia widgetu metrík na hlavnom taskbare: `right` (vľavo od tray) alebo `left` (ľavý okraj taskbaru) |
 | `metrics_line1` | `{ram_used}/{ram_total}G` | 1. riadok widgetu metrík |
 | `metrics_line2` | `{power}` | 2. riadok widgetu metrík |
 | `hwinfo_sensor` | *(prázdne)* | Názov wattového senzora v HWiNFO (napr. `System`; prázdne = automatický výber) |

@@ -25,6 +25,7 @@
 #include <initguid.h>
 #include <uiautomation.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commctrl.h>
@@ -88,6 +89,7 @@
 #define IDC_BTN_SAVE     3018
 #define IDC_BTN_CLOSE    3019
 #define IDC_LBL_STATUS   3020
+#define IDC_CB_MPOS      3021
 
 typedef enum {
     MON_ALL       = 0,
@@ -100,6 +102,11 @@ typedef enum {
     CLICK_COPY     = 1,
     CLICK_NONE     = 2
 } LeftClickMode;
+
+typedef enum {
+    METRICS_POS_RIGHT = 0,
+    METRICS_POS_LEFT  = 1
+} MetricsPos;
 
 typedef struct {
     wchar_t       line1[128];
@@ -118,6 +125,7 @@ typedef struct {
     BOOL          tray_icon;
     BOOL          hide_fullscreen;
     BOOL          show_metrics;
+    MetricsPos    metrics_pos;
     wchar_t       metrics_line1[128];
     wchar_t       metrics_line2[128];
     wchar_t       hwinfo_sensor[128];
@@ -166,6 +174,10 @@ typedef struct {
     RECT     metrics_rect;
     RECT     native_rect;
     BOOL     has_native_rect;
+    int      left_limit;
+    BOOL     has_left_limit;
+    int      right_limit;
+    BOOL     has_right_limit;
     ULONGLONG last_uia_ms;
     COLORREF bg_color;
     BOOL     bg_valid;
@@ -366,6 +378,7 @@ static void set_default_config(Config *c) {
     c->tray_icon = TRUE;
     c->hide_fullscreen = TRUE;
     c->show_metrics = FALSE;
+    c->metrics_pos = METRICS_POS_RIGHT;
     wcsncpy(c->metrics_line1, L"{ram_used}/{ram_total}G", 127);
     wcsncpy(c->metrics_line2, L"{power}", 127);
     c->hwinfo_sensor[0] = L'\0';
@@ -410,6 +423,8 @@ static void save_config(void) {
     WritePrivateProfileStringW(L"General", L"tray_icon", g_cfg.tray_icon ? L"1" : L"0", g_ini_path);
     WritePrivateProfileStringW(L"General", L"hide_fullscreen", g_cfg.hide_fullscreen ? L"1" : L"0", g_ini_path);
     WritePrivateProfileStringW(L"General", L"show_metrics", g_cfg.show_metrics ? L"1" : L"0", g_ini_path);
+    WritePrivateProfileStringW(L"General", L"metrics_position",
+        (g_cfg.metrics_pos == METRICS_POS_LEFT) ? L"left" : L"right", g_ini_path);
     WritePrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_ini_path);
     WritePrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_ini_path);
     WritePrivateProfileStringW(L"General", L"hwinfo_sensor", g_cfg.hwinfo_sensor, g_ini_path);
@@ -452,6 +467,9 @@ static void load_config(void) {
     g_cfg.tray_icon = GetPrivateProfileIntW(L"General", L"tray_icon", 1, g_ini_path) != 0;
     g_cfg.hide_fullscreen = GetPrivateProfileIntW(L"General", L"hide_fullscreen", 1, g_ini_path) != 0;
     g_cfg.show_metrics = GetPrivateProfileIntW(L"General", L"show_metrics", 0, g_ini_path) != 0;
+    GetPrivateProfileStringW(L"General", L"metrics_position", L"right", tmp, 128, g_ini_path);
+    if (_wcsicmp(tmp, L"left") == 0 || wcscmp(tmp, L"1") == 0) g_cfg.metrics_pos = METRICS_POS_LEFT;
+    else g_cfg.metrics_pos = METRICS_POS_RIGHT;
     GetPrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_cfg.metrics_line1, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_cfg.metrics_line2, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"hwinfo_sensor", L"", g_cfg.hwinfo_sensor, 128, g_ini_path);
@@ -1257,7 +1275,150 @@ static void recreate_clock_fonts(ClockInstance *ci) {
         g_cfg.font_name);
 }
 
-static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect) {
+static BOOL uia_rect_in_tray(const RECT *r, const RECT *tr) {
+    if (!r || !tr) return FALSE;
+    int w = r->right - r->left;
+    int h = r->bottom - r->top;
+    if (w < 20 || w > 400 || h <= 0) return FALSE;
+    if (r->right <= tr->left || r->left >= tr->right) return FALSE;
+    if (r->bottom <= tr->top - 4 || r->top >= tr->bottom + 4) return FALSE;
+    return TRUE;
+}
+
+#define MAX_TRAY_BTNS 32
+
+typedef struct {
+    const RECT *tr;
+    int  visited;
+    RECT u_text;
+    BOOL has_u_text;
+    RECT r_dt;
+    BOOL has_dt;
+    RECT r_omni_left;
+    BOOL has_omni_left;
+    RECT r_nc;
+    BOOL has_nc;
+    RECT r_omni;
+    BOOL has_omni;
+    RECT tray_btns[MAX_TRAY_BTNS];
+    int  tray_btn_count;
+} UiaTrayScan;
+
+static void uia_scan_node(IUIAutomationTreeWalker *walker, IUIAutomationElement *el,
+                          int depth, UiaTrayScan *st) {
+    if (!el || depth > 8 || st->visited >= 256) return;
+    st->visited++;
+
+    BSTR cls = NULL;
+    BSTR aid = NULL;
+    IUIAutomationElement_get_CurrentClassName(el, &cls);
+    IUIAutomationElement_get_CurrentAutomationId(el, &aid);
+
+    BOOL skip_subtree = FALSE;
+    if (cls && cls[0]) {
+        if (wcscmp(cls, L"ReBarWindow32") == 0 ||
+            wcscmp(cls, L"MSTaskSwWClass") == 0 ||
+            wcscmp(cls, L"MSTaskListWClass") == 0 ||
+            wcscmp(cls, L"TrayNotifyWnd") == 0 ||
+            wcscmp(cls, L"TrayDummySearchControl") == 0 ||
+            wcscmp(cls, L"#32770") == 0 ||
+            wcsstr(cls, L"TaskList") != NULL ||
+            wcsstr(cls, L"SearchBox") != NULL ||
+            wcsstr(cls, L"ExperienceToggle") != NULL) {
+            skip_subtree = TRUE;
+        }
+    }
+
+    if (!skip_subtree) {
+        if (aid && (wcscmp(aid, L"TimeInnerTextBlock") == 0 ||
+                    wcscmp(aid, L"DateInnerTextBlock") == 0)) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                cr.right > cr.left && cr.bottom > cr.top &&
+                cr.right > st->tr->left && cr.left < st->tr->right &&
+                cr.bottom > st->tr->top - 4 && cr.top < st->tr->bottom + 4) {
+                if (!st->has_u_text) { st->u_text = cr; st->has_u_text = TRUE; }
+                else { UnionRect(&st->u_text, &st->u_text, &cr); }
+            }
+        }
+
+        if (cls && wcscmp(cls, L"SystemTray.DateTimeIconContent") == 0) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                uia_rect_in_tray(&cr, st->tr)) {
+                st->r_dt = cr;
+                st->has_dt = TRUE;
+            }
+        }
+
+        if (cls && wcscmp(cls, L"SystemTray.OmniButtonLeft") == 0) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                uia_rect_in_tray(&cr, st->tr)) {
+                st->r_omni_left = cr;
+                st->has_omni_left = TRUE;
+            }
+        }
+
+        if ((aid && wcscmp(aid, L"NotificationCenterButton") == 0) ||
+            (cls && wcscmp(cls, L"ClockButton") == 0)) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                uia_rect_in_tray(&cr, st->tr)) {
+                st->r_nc = cr;
+                st->has_nc = TRUE;
+            }
+        }
+
+        if (cls && wcscmp(cls, L"SystemTray.OmniButton") == 0) {
+            if (!(aid && wcscmp(aid, L"ControlCenterButton") == 0)) {
+                RECT cr = {0};
+                if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                    uia_rect_in_tray(&cr, st->tr)) {
+                    if (!st->has_omni || cr.right > st->r_omni.right) {
+                        st->r_omni = cr;
+                        st->has_omni = TRUE;
+                    }
+                }
+            }
+        }
+
+        if (st->tray_btn_count < MAX_TRAY_BTNS && cls &&
+            wcsncmp(cls, L"SystemTray.", 11) == 0 &&
+            wcscmp(cls, L"SystemTray.OmniButtonLeft") != 0 &&
+            wcscmp(cls, L"SystemTray.DateTimeIconContent") != 0) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                cr.right > cr.left && cr.bottom > cr.top &&
+                cr.right > st->tr->left && cr.left < st->tr->right &&
+                cr.bottom > st->tr->top - 4 && cr.top < st->tr->bottom + 4) {
+                st->tray_btns[st->tray_btn_count++] = cr;
+            }
+        }
+    }
+
+    if (cls) SysFreeString(cls);
+    if (aid) SysFreeString(aid);
+
+    if (skip_subtree) return;
+
+    IUIAutomationElement *child = NULL;
+    if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElement(walker, el, &child))) {
+        while (child) {
+            uia_scan_node(walker, child, depth + 1, st);
+            IUIAutomationElement *next = NULL;
+            IUIAutomationTreeWalker_GetNextSiblingElement(walker, child, &next);
+            IUIAutomationElement_Release(child);
+            child = next;
+        }
+    }
+}
+
+static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect,
+                                     int *out_left_limit, BOOL *out_has_left_limit,
+                                     int *out_right_limit, BOOL *out_has_right_limit) {
+    if (out_has_left_limit) *out_has_left_limit = FALSE;
+    if (out_has_right_limit) *out_has_right_limit = FALSE;
     if (!IsWindow(tray_hwnd) || !out_rect) return FALSE;
     RECT tr = {0};
     if (!GetWindowRect(tray_hwnd, &tr)) return FALSE;
@@ -1266,58 +1427,56 @@ static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect) {
     if (g_uia) {
         IUIAutomationElement *root = NULL;
         if (SUCCEEDED(IUIAutomation_ElementFromHandle(g_uia, tray_hwnd, &root)) && root) {
-            VARIANT v;
-            VariantInit(&v);
-            v.vt = VT_BSTR;
-            v.bstrVal = SysAllocString(L"SystemTray.OmniButton");
-            IUIAutomationCondition *cond = NULL;
-            if (v.bstrVal && SUCCEEDED(IUIAutomation_CreatePropertyCondition(g_uia, UIA_ClassNamePropertyId, v, &cond)) && cond) {
-                IUIAutomationElement *omni = NULL;
-                if (SUCCEEDED(IUIAutomationElement_FindFirst(root, TreeScope_Descendants, cond, &omni)) && omni) {
-                    IUIAutomationTreeWalker *walker = NULL;
-                    RECT u = {0};
-                    BOOL has_u = FALSE;
-                    if (SUCCEEDED(IUIAutomation_get_RawViewWalker(g_uia, &walker)) && walker) {
-                        IUIAutomationElement *child = NULL;
-                        if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElement(walker, omni, &child))) {
-                            while (child) {
-                                BSTR aid = NULL;
-                                if (SUCCEEDED(IUIAutomationElement_get_CurrentAutomationId(child, &aid)) && aid) {
-                                    if (wcscmp(aid, L"TimeInnerTextBlock") == 0 ||
-                                        wcscmp(aid, L"DateInnerTextBlock") == 0) {
-                                        RECT cr = {0};
-                                        if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(child, &cr)) &&
-                                            cr.right > cr.left && cr.bottom > cr.top) {
-                                            if (!has_u) { u = cr; has_u = TRUE; }
-                                            else { UnionRect(&u, &u, &cr); }
-                                        }
-                                    }
-                                    SysFreeString(aid);
-                                }
-                                IUIAutomationElement *next = NULL;
-                                IUIAutomationTreeWalker_GetNextSiblingElement(walker, child, &next);
-                                IUIAutomationElement_Release(child);
-                                child = next;
-                            }
-                        }
-                        IUIAutomationTreeWalker_Release(walker);
-                    }
-                    if (has_u) {
-                        *out_rect = u;
-                        found = TRUE;
-                    } else {
-                        RECT omr = {0};
-                        if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(omni, &omr)) &&
-                            omr.right > omr.left && omr.bottom > omr.top) {
-                            *out_rect = omr;
-                            found = TRUE;
-                        }
-                    }
-                    IUIAutomationElement_Release(omni);
+            IUIAutomationTreeWalker *walker = NULL;
+            if (SUCCEEDED(IUIAutomation_get_RawViewWalker(g_uia, &walker)) && walker) {
+                UiaTrayScan st;
+                ZeroMemory(&st, sizeof(st));
+                st.tr = &tr;
+                uia_scan_node(walker, root, 0, &st);
+                IUIAutomationTreeWalker_Release(walker);
+
+                if (st.has_u_text && uia_rect_in_tray(&st.u_text, &tr)) {
+                    *out_rect = st.u_text;
+                    found = TRUE;
+                } else if (st.has_dt) {
+                    *out_rect = st.r_dt;
+                    found = TRUE;
+                } else if (st.has_omni_left) {
+                    *out_rect = st.r_omni_left;
+                    found = TRUE;
+                } else if (st.has_nc) {
+                    *out_rect = st.r_nc;
+                    found = TRUE;
+                } else if (st.has_omni) {
+                    *out_rect = st.r_omni;
+                    found = TRUE;
                 }
-                IUIAutomationCondition_Release(cond);
+
+                if (found) {
+                    int mid_x = (out_rect->left + out_rect->right) / 2;
+                    int best_l = tr.left;
+                    BOOL has_l = FALSE;
+                    int best_r = tr.right;
+                    BOOL has_r = FALSE;
+                    for (int i = 0; i < st.tray_btn_count; i++) {
+                        RECT b = st.tray_btns[i];
+                        if (b.left <= mid_x && b.right >= mid_x) continue;
+                        if (b.right <= out_rect->left + 4) {
+                            if (!has_l || b.right > best_l) { best_l = b.right; has_l = TRUE; }
+                        } else if (b.left >= out_rect->right - 4) {
+                            if (!has_r || b.left < best_r) { best_r = b.left; has_r = TRUE; }
+                        }
+                    }
+                    if (has_l && out_left_limit && out_has_left_limit) {
+                        *out_left_limit = best_l;
+                        *out_has_left_limit = TRUE;
+                    }
+                    if (has_r && out_right_limit && out_has_right_limit) {
+                        *out_right_limit = best_r;
+                        *out_has_right_limit = TRUE;
+                    }
+                }
             }
-            VariantClear(&v);
             IUIAutomationElement_Release(root);
         }
     }
@@ -1325,20 +1484,14 @@ static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect) {
     if (!found) {
         HWND notify = FindWindowExW(tray_hwnd, NULL, L"TrayNotifyWnd", NULL);
         HWND clk = notify ? FindWindowExW(notify, NULL, L"TrayClockWClass", NULL) : NULL;
+        if (!clk) clk = FindWindowExW(tray_hwnd, NULL, L"ClockButton", NULL);
         RECT cr = {0};
-        if (clk && GetWindowRect(clk, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+        if (clk && GetWindowRect(clk, &cr) && uia_rect_in_tray(&cr, &tr)) {
             *out_rect = cr;
             found = TRUE;
         }
     }
 
-    /* Sanity check: detected rect must lie inside the taskbar */
-    if (found) {
-        if (out_rect->right <= tr.left || out_rect->left >= tr.right ||
-            (out_rect->right - out_rect->left) < 20 || (out_rect->right - out_rect->left) > 400) {
-            found = FALSE;
-        }
-    }
     return found;
 }
 
@@ -1361,8 +1514,9 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
         ReleaseDC(ci->hwnd, hdc);
     }
 
+    int text_w = (s1.cx > s2.cx ? s1.cx : s2.cx);
     int pad_x = dpi_scale(g_cfg.padding_x, ci->dpi);
-    int clock_w = (s1.cx > s2.cx ? s1.cx : s2.cx) + pad_x * 2;
+    int clock_w = text_w + pad_x * 2;
     int min_w = dpi_scale(g_cfg.min_width, ci->dpi);
     if (clock_w < min_w) clock_w = min_w;
 
@@ -1376,6 +1530,11 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
         int nat_w = (ci->native_rect.right - ci->native_rect.left) + pad_nat * 2;
         if (clock_w < nat_w) clock_w = nat_w;
         out_rect->right = ci->native_rect.right + pad_nat + off_x;
+        if (ci->has_right_limit && off_x == 0 && out_rect->right > ci->right_limit - 1) {
+            int min_r = ci->native_rect.right + dpi_scale(2, ci->dpi);
+            int lim_r = ci->right_limit - 1;
+            out_rect->right = (lim_r >= min_r) ? lim_r : min_r;
+        }
         if (out_rect->right > tr.right - 2) out_rect->right = tr.right - 2;
     } else {
         int fallback_off = (cfg_right_off >= 0) ? cfg_right_off : (ci->is_primary ? 14 : 8);
@@ -1390,6 +1549,17 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
     }
 
     out_rect->left   = out_rect->right - total_w;
+    if (cfg_right_off < 0 && ci->has_native_rect && ci->has_left_limit && !inline_metrics &&
+        off_x == 0 && out_rect->left < ci->left_limit + 1) {
+        int min_pad = dpi_scale(2, ci->dpi);
+        int min_cw = text_w + min_pad * 2;
+        int min_nat_left = ci->native_rect.left - min_pad;
+        int max_left = out_rect->right - min_cw;
+        if (max_left > min_nat_left) max_left = min_nat_left;
+        int target_left = ci->left_limit + 1;
+        if (target_left > max_left) target_left = max_left;
+        if (target_left > out_rect->left) out_rect->left = target_left;
+    }
     out_rect->top    = tr.top + margin_v + off_y;
     out_rect->bottom = tr.bottom - margin_v + off_y;
 }
@@ -1399,6 +1569,8 @@ typedef struct {
     int  tray_w;
     int  mw;
     int  gap;
+    BOOL from_left;
+    int  left_anchor;
     int  right_anchor;
     BOOL moved;
 } MetricsAvoidCtx;
@@ -1419,20 +1591,34 @@ static BOOL CALLBACK enum_tray_children_avoid(HWND hwnd, LPARAM lp) {
     if (wcscmp(cls, L"ReBarWindow32") == 0 ||
         wcscmp(cls, L"MSTaskSwWClass") == 0 ||
         wcscmp(cls, L"MSTaskListWClass") == 0 ||
+        wcscmp(cls, L"TrayNotifyWnd") == 0 ||
         wcscmp(cls, L"TrayDummySearchControl") == 0 ||
         wcsstr(cls, L"DesktopWindow") != NULL ||
         wcsstr(cls, L"Xaml") != NULL) {
         return TRUE;
     }
 
-    int cand_l = ctx->right_anchor - ctx->mw;
-    int cand_r = ctx->right_anchor;
-    /* If this taskbar widget overlaps [cand_l, cand_r], shift left of it */
-    if (r.right > cand_l && r.left < cand_r + ctx->gap) {
-        int new_anchor = r.left - ctx->gap;
-        if (new_anchor < ctx->right_anchor) {
-            ctx->right_anchor = new_anchor;
-            ctx->moved = TRUE;
+    if (ctx->from_left) {
+        int cand_l = ctx->left_anchor;
+        int cand_r = ctx->left_anchor + ctx->mw;
+        /* If this taskbar widget overlaps [cand_l, cand_r], shift right of it */
+        if (r.left < cand_r && r.right > cand_l - ctx->gap) {
+            int new_anchor = r.right + ctx->gap;
+            if (new_anchor > ctx->left_anchor) {
+                ctx->left_anchor = new_anchor;
+                ctx->moved = TRUE;
+            }
+        }
+    } else {
+        int cand_l = ctx->right_anchor - ctx->mw;
+        int cand_r = ctx->right_anchor;
+        /* If this taskbar widget overlaps [cand_l, cand_r], shift left of it */
+        if (r.right > cand_l && r.left < cand_r + ctx->gap) {
+            int new_anchor = r.left - ctx->gap;
+            if (new_anchor < ctx->right_anchor) {
+                ctx->right_anchor = new_anchor;
+                ctx->moved = TRUE;
+            }
         }
     }
     return TRUE;
@@ -1445,7 +1631,9 @@ static BOOL compute_metrics_rect(ClockInstance *ci, RECT *out_rect) {
 
     HWND notify = FindWindowExW(ci->tray_hwnd, NULL, L"TrayNotifyWnd", NULL);
     RECT nr = {0};
-    if (!notify || !GetWindowRect(notify, &nr) || nr.left <= tr.left + 80) return FALSE;
+    if (g_cfg.metrics_pos == METRICS_POS_RIGHT) {
+        if (!notify || !GetWindowRect(notify, &nr) || nr.left <= tr.left + 80) return FALSE;
+    }
 
     HDC hdc = GetDC(ci->hwnd_metrics ? ci->hwnd_metrics : ci->hwnd);
     SIZE sm1 = {0}, sm2 = {0};
@@ -1465,11 +1653,36 @@ static BOOL compute_metrics_rect(ClockInstance *ci, RECT *out_rect) {
     int margin_v = dpi_scale(3, ci->dpi);
     int off_y = dpi_scale(g_cfg.offset_y, ci->dpi);
 
+    if (g_cfg.metrics_pos == METRICS_POS_LEFT) {
+        MetricsAvoidCtx ctx = {
+            .notify_hwnd  = notify,
+            .tray_w       = tr.right - tr.left,
+            .mw           = mw,
+            .gap          = gap,
+            .from_left    = TRUE,
+            .left_anchor  = tr.left + dpi_scale(4, ci->dpi),
+            .right_anchor = 0,
+            .moved        = FALSE
+        };
+        for (int pass = 0; pass < 4; pass++) {
+            ctx.moved = FALSE;
+            EnumChildWindows(ci->tray_hwnd, enum_tray_children_avoid, (LPARAM)&ctx);
+            if (!ctx.moved) break;
+        }
+        out_rect->left   = ctx.left_anchor;
+        out_rect->right  = out_rect->left + mw;
+        out_rect->top    = tr.top + margin_v + off_y;
+        out_rect->bottom = tr.bottom - margin_v + off_y;
+        return (out_rect->right < tr.right - dpi_scale(120, ci->dpi));
+    }
+
     MetricsAvoidCtx ctx = {
         .notify_hwnd  = notify,
         .tray_w       = tr.right - tr.left,
         .mw           = mw,
         .gap          = gap,
+        .from_left    = FALSE,
+        .left_anchor  = 0,
         .right_anchor = nr.left - gap,
         .moved        = FALSE
     };
@@ -2012,9 +2225,15 @@ static void update_all_clocks(BOOL force_layout) {
         if (cfg_right_off < 0 && (force_layout || !ci->last_uia_ms || (now - ci->last_uia_ms) >= 4000)) {
             ci->last_uia_ms = now;
             RECT nat = {0};
-            if (detect_native_clock_rect(ci->tray_hwnd, &nat)) {
+            int llim = 0, rlim = 0;
+            BOOL has_llim = FALSE, has_rlim = FALSE;
+            if (detect_native_clock_rect(ci->tray_hwnd, &nat, &llim, &has_llim, &rlim, &has_rlim)) {
                 ci->native_rect = nat;
                 ci->has_native_rect = TRUE;
+                ci->left_limit = llim;
+                ci->has_left_limit = has_llim;
+                ci->right_limit = rlim;
+                ci->has_right_limit = has_rlim;
             }
         }
 
@@ -2150,8 +2369,19 @@ typedef struct {
 
 static SettingsUiState g_sui;
 
+static BOOL is_chk_id(int id) {
+    return (id == IDC_CHK_FULLSCR || id == IDC_CHK_TRAY ||
+            id == IDC_CHK_AUTOST || id == IDC_CHK_METRICS);
+}
+
+static BOOL get_chk_state(HWND dlg, int id) {
+    HWND h = GetDlgItem(dlg, id);
+    return h ? (GetWindowLongPtrW(h, GWLP_USERDATA) != 0) : FALSE;
+}
+
 static void update_metrics_controls_enabled(HWND dlg) {
-    BOOL en = (SendDlgItemMessageW(dlg, IDC_CHK_METRICS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL en = get_chk_state(dlg, IDC_CHK_METRICS);
+    EnableWindow(GetDlgItem(dlg, IDC_CB_MPOS), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE1), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE2), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_HWINFO), en);
@@ -2179,15 +2409,17 @@ static void read_settings_from_ui(HWND dlg) {
     int clk_idx = (int)SendDlgItemMessageW(dlg, IDC_CB_LCLICK, CB_GETCURSEL, 0, 0);
     g_cfg.left_click = (clk_idx == 1) ? CLICK_COPY : (clk_idx == 2) ? CLICK_NONE : CLICK_CALENDAR;
 
-    g_cfg.hide_fullscreen = (SendDlgItemMessageW(dlg, IDC_CHK_FULLSCR, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    g_cfg.tray_icon       = (SendDlgItemMessageW(dlg, IDC_CHK_TRAY, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    g_cfg.show_metrics    = (SendDlgItemMessageW(dlg, IDC_CHK_METRICS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    g_cfg.hide_fullscreen = get_chk_state(dlg, IDC_CHK_FULLSCR);
+    g_cfg.tray_icon       = get_chk_state(dlg, IDC_CHK_TRAY);
+    g_cfg.show_metrics    = get_chk_state(dlg, IDC_CHK_METRICS);
+    int mpos_idx = (int)SendDlgItemMessageW(dlg, IDC_CB_MPOS, CB_GETCURSEL, 0, 0);
+    g_cfg.metrics_pos = (mpos_idx == 1) ? METRICS_POS_LEFT : METRICS_POS_RIGHT;
 
     GetDlgItemTextW(dlg, IDC_ED_MLINE1, g_cfg.metrics_line1, 128);
     GetDlgItemTextW(dlg, IDC_ED_MLINE2, g_cfg.metrics_line2, 128);
     GetDlgItemTextW(dlg, IDC_ED_HWINFO, g_cfg.hwinfo_sensor, 128);
 
-    BOOL autostart = (SendDlgItemMessageW(dlg, IDC_CHK_AUTOST, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL autostart = get_chk_state(dlg, IDC_CHK_AUTOST);
     set_autostart_enabled(autostart);
 }
 
@@ -2251,7 +2483,7 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
     GetDlgItemTextW(hwnd, IDC_ED_LINE2, f_l2, 128);
     GetDlgItemTextW(hwnd, IDC_ED_MLINE1, f_m1, 128);
     GetDlgItemTextW(hwnd, IDC_ED_MLINE2, f_m2, 128);
-    BOOL show_m = (SendDlgItemMessageW(hwnd, IDC_CHK_METRICS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL show_m = get_chk_state(hwnd, IDC_CHK_METRICS);
 
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -2356,6 +2588,55 @@ static void draw_modern_button(const DRAWITEMSTRUCT *dis) {
     SelectObject(dis->hDC, old_f);
 }
 
+static void draw_modern_checkbox(const DRAWITEMSTRUCT *dis) {
+    BOOL checked = (GetWindowLongPtrW(dis->hwndItem, GWLP_USERDATA) != 0);
+    BOOL pressed = (dis->itemState & ODS_SELECTED) != 0;
+    BOOL focused = (dis->itemState & ODS_FOCUS) != 0;
+
+    HBRUSH bg_br = CreateSolidBrush(g_sui.c_card);
+    FillRect(dis->hDC, &dis->rcItem, bg_br);
+    DeleteObject(bg_br);
+
+    int h = dis->rcItem.bottom - dis->rcItem.top;
+    int box = dpi_scale(16, g_sui.dpi);
+    int bx = dis->rcItem.left + dpi_scale(1, g_sui.dpi);
+    int by = dis->rcItem.top + (h - box) / 2;
+    RECT br = { bx, by, bx + box, by + box };
+
+    COLORREF fill, border;
+    if (checked) {
+        fill = pressed ? adjust_color(g_sui.c_accent, g_sui.dark ? -20 : 18) : g_sui.c_accent;
+        border = fill;
+    } else {
+        fill = pressed ? adjust_color(g_sui.c_edit_bg, g_sui.dark ? 14 : -12) : g_sui.c_edit_bg;
+        border = focused ? g_sui.c_accent : (g_sui.dark ? RGB(138, 138, 138) : RGB(118, 118, 118));
+    }
+
+    draw_rounded_card(dis->hDC, &br, dpi_scale(4, g_sui.dpi), fill, border);
+
+    if (checked) {
+        int pen_w = dpi_scale(2, g_sui.dpi);
+        if (pen_w < 2) pen_w = 2;
+        HPEN chk_pen = CreatePen(PS_SOLID, pen_w, g_sui.c_accent_txt);
+        HPEN old_p = (HPEN)SelectObject(dis->hDC, chk_pen);
+        MoveToEx(dis->hDC, bx + box * 24 / 100, by + box * 52 / 100, NULL);
+        LineTo(dis->hDC,   bx + box * 43 / 100, by + box * 72 / 100);
+        LineTo(dis->hDC,   bx + box * 78 / 100, by + box * 30 / 100);
+        SelectObject(dis->hDC, old_p);
+        DeleteObject(chk_pen);
+    }
+
+    wchar_t label[128] = {0};
+    GetWindowTextW(dis->hwndItem, label, 128);
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, g_sui.c_text);
+    HFONT old_f = (HFONT)SelectObject(dis->hDC, g_sui.font_body);
+    RECT tr = dis->rcItem;
+    tr.left = br.right + dpi_scale(8, g_sui.dpi);
+    DrawTextW(dis->hDC, label, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dis->hDC, old_f);
+}
+
 static void destroy_settings_resources(void) {
     if (g_sui.font_body)   { DeleteObject(g_sui.font_body);   g_sui.font_body = NULL; }
     if (g_sui.font_bold)   { DeleteObject(g_sui.font_bold);   g_sui.font_bold = NULL; }
@@ -2422,10 +2703,10 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_cfg.font_name);
 
             int pad = dpi_scale(14, dpi);
-            int card_w = dpi_scale(480, dpi);
+            int card_w = dpi_scale(510, dpi);
             int in_l = pad + dpi_scale(14, dpi);
             int in_r = pad + card_w - dpi_scale(14, dpi);
-            int col2_x = in_l + dpi_scale(180, dpi);
+            int col2_x = in_l + dpi_scale(194, dpi);
             int col2_w = in_r - col2_x;
             int rh = dpi_scale(30, dpi);
             int eh = dpi_scale(24, dpi);
@@ -2434,7 +2715,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
             #define ADD_LBL(txt, yy) do { \
                 HWND h = CreateWindowW(L"STATIC", txt, WS_CHILD|WS_VISIBLE|SS_CENTERIMAGE, \
-                    in_l, (yy), dpi_scale(172, dpi), eh, hwnd, NULL, g_hinst, NULL); \
+                    in_l, (yy), dpi_scale(186, dpi), eh, hwnd, NULL, g_hinst, NULL); \
                 SendMessageW(h, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE); \
             } while (0)
 
@@ -2448,10 +2729,9 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
             #define ADD_CHK(id, txt, chk, xx, yy, ww) do { \
                 HWND h = CreateWindowW(L"BUTTON", txt, \
-                    WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX, \
+                    WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW, \
                     (xx), (yy), (ww), dpi_scale(22, dpi), hwnd, (HMENU)(INT_PTR)(id), g_hinst, NULL); \
-                SendMessageW(h, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE); \
-                SendMessageW(h, BM_SETCHECK, (chk) ? BST_CHECKED : BST_UNCHECKED, 0); \
+                SetWindowLongPtrW(h, GWLP_USERDATA, (chk) ? 1 : 0); \
             } while (0)
 
             /* Card 0: Live Preview */
@@ -2490,6 +2770,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
                 col2_x, y, col2_w, dpi_scale(120, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_MONITORS, g_hinst, NULL);
             SendMessageW(cb_mon, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
+            if (g_sui.dark) SetWindowTheme(cb_mon, L"DarkMode_CFD", NULL);
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Všetky monitory");
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Len hlavný monitor");
             SendMessageW(cb_mon, CB_ADDSTRING, 0, (LPARAM)L"Len sekundárne monitory");
@@ -2501,6 +2782,7 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
                 col2_x, y, col2_w, dpi_scale(120, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_LCLICK, g_hinst, NULL);
             SendMessageW(cb_clk, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
+            if (g_sui.dark) SetWindowTheme(cb_clk, L"DarkMode_CFD", NULL);
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Windows Kalendár (Win+N)");
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Kopírovať čas a dátum");
             SendMessageW(cb_clk, CB_ADDSTRING, 0, (LPARAM)L"Nič");
@@ -2544,8 +2826,19 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             g_sui.cards[3].right = pad + card_w;
             y += dpi_scale(34, dpi);
 
-            ADD_CHK(IDC_CHK_METRICS, L"Zobraziť RAM a spotrebu priamo vedľa hodín", g_cfg.show_metrics, in_l, y, in_r - in_l);
+            ADD_CHK(IDC_CHK_METRICS, L"Zobraziť RAM a spotrebu na taskbare", g_cfg.show_metrics, in_l, y, in_r - in_l);
             y += dpi_scale(28, dpi);
+
+            ADD_LBL(L"Pozícia metrík:", y);
+            HWND cb_mpos = CreateWindowW(L"COMBOBOX", NULL,
+                WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,
+                col2_x, y, col2_w, dpi_scale(100, dpi), hwnd, (HMENU)(INT_PTR)IDC_CB_MPOS, g_hinst, NULL);
+            SendMessageW(cb_mpos, WM_SETFONT, (WPARAM)g_sui.font_body, TRUE);
+            if (g_sui.dark) SetWindowTheme(cb_mpos, L"DarkMode_CFD", NULL);
+            SendMessageW(cb_mpos, CB_ADDSTRING, 0, (LPARAM)L"Vľavo od tray (vpravo)");
+            SendMessageW(cb_mpos, CB_ADDSTRING, 0, (LPARAM)L"Ľavý okraj taskbaru");
+            SendMessageW(cb_mpos, CB_SETCURSEL, (WPARAM)g_cfg.metrics_pos, 0);
+            y += rh;
 
             ADD_LBL(L"Metriky 1. riadok:", y);
             ADD_EDIT(IDC_ED_MLINE1, g_cfg.metrics_line1, col2_x, y, col2_w);
@@ -2561,10 +2854,10 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
             HWND hst = CreateWindowW(L"STATIC",
                 L"Bez jednotiek: {ram_used} {w} {temp} {rpm} {rpm_k} {hw_val:X} | S jedn.: {power} {cpu_temp} {fan}",
-                WS_CHILD|WS_VISIBLE, in_l, y, in_r - in_l, dpi_scale(18, dpi),
+                WS_CHILD|WS_VISIBLE, in_l, y, in_r - in_l, dpi_scale(30, dpi),
                 hwnd, (HMENU)(INT_PTR)IDC_LBL_STATUS, g_hinst, NULL);
             SendMessageW(hst, WM_SETFONT, (WPARAM)g_sui.font_small, TRUE);
-            y += dpi_scale(24, dpi);
+            y += dpi_scale(34, dpi);
             g_sui.cards[3].bottom = y;
             y += dpi_scale(14, dpi);
 
@@ -2611,7 +2904,11 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         case WM_DRAWITEM: {
             const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
             if (dis && dis->CtlType == ODT_BUTTON) {
-                draw_modern_button(dis);
+                if (is_chk_id((int)dis->CtlID)) {
+                    draw_modern_checkbox(dis);
+                } else {
+                    draw_modern_button(dis);
+                }
                 return TRUE;
             }
             break;
@@ -2646,9 +2943,17 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         case WM_COMMAND: {
             int id = LOWORD(wp);
             int code = HIWORD(wp);
-            if (id == IDC_CHK_METRICS && code == BN_CLICKED) {
-                update_metrics_controls_enabled(hwnd);
-                InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
+            if (is_chk_id(id) && code == BN_CLICKED) {
+                HWND hchk = GetDlgItem(hwnd, id);
+                if (hchk) {
+                    LONG_PTR cur = GetWindowLongPtrW(hchk, GWLP_USERDATA);
+                    SetWindowLongPtrW(hchk, GWLP_USERDATA, cur ? 0 : 1);
+                    InvalidateRect(hchk, NULL, FALSE);
+                }
+                if (id == IDC_CHK_METRICS) {
+                    update_metrics_controls_enabled(hwnd);
+                    InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
+                }
                 return 0;
             }
             if (code == EN_CHANGE && (id == IDC_ED_LINE1 || id == IDC_ED_LINE2 ||
