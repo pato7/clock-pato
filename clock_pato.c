@@ -166,6 +166,10 @@ typedef struct {
     RECT     metrics_rect;
     RECT     native_rect;
     BOOL     has_native_rect;
+    int      left_limit;
+    BOOL     has_left_limit;
+    int      right_limit;
+    BOOL     has_right_limit;
     ULONGLONG last_uia_ms;
     COLORREF bg_color;
     BOOL     bg_valid;
@@ -1257,7 +1261,150 @@ static void recreate_clock_fonts(ClockInstance *ci) {
         g_cfg.font_name);
 }
 
-static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect) {
+static BOOL uia_rect_in_tray(const RECT *r, const RECT *tr) {
+    if (!r || !tr) return FALSE;
+    int w = r->right - r->left;
+    int h = r->bottom - r->top;
+    if (w < 20 || w > 400 || h <= 0) return FALSE;
+    if (r->right <= tr->left || r->left >= tr->right) return FALSE;
+    if (r->bottom <= tr->top - 4 || r->top >= tr->bottom + 4) return FALSE;
+    return TRUE;
+}
+
+#define MAX_TRAY_BTNS 32
+
+typedef struct {
+    const RECT *tr;
+    int  visited;
+    RECT u_text;
+    BOOL has_u_text;
+    RECT r_dt;
+    BOOL has_dt;
+    RECT r_omni_left;
+    BOOL has_omni_left;
+    RECT r_nc;
+    BOOL has_nc;
+    RECT r_omni;
+    BOOL has_omni;
+    RECT tray_btns[MAX_TRAY_BTNS];
+    int  tray_btn_count;
+} UiaTrayScan;
+
+static void uia_scan_node(IUIAutomationTreeWalker *walker, IUIAutomationElement *el,
+                          int depth, UiaTrayScan *st) {
+    if (!el || depth > 8 || st->visited >= 256) return;
+    st->visited++;
+
+    BSTR cls = NULL;
+    BSTR aid = NULL;
+    IUIAutomationElement_get_CurrentClassName(el, &cls);
+    IUIAutomationElement_get_CurrentAutomationId(el, &aid);
+
+    BOOL skip_subtree = FALSE;
+    if (cls && cls[0]) {
+        if (wcscmp(cls, L"ReBarWindow32") == 0 ||
+            wcscmp(cls, L"MSTaskSwWClass") == 0 ||
+            wcscmp(cls, L"MSTaskListWClass") == 0 ||
+            wcscmp(cls, L"TrayNotifyWnd") == 0 ||
+            wcscmp(cls, L"TrayDummySearchControl") == 0 ||
+            wcscmp(cls, L"#32770") == 0 ||
+            wcsstr(cls, L"TaskList") != NULL ||
+            wcsstr(cls, L"SearchBox") != NULL ||
+            wcsstr(cls, L"ExperienceToggle") != NULL) {
+            skip_subtree = TRUE;
+        }
+    }
+
+    if (!skip_subtree) {
+        if (aid && (wcscmp(aid, L"TimeInnerTextBlock") == 0 ||
+                    wcscmp(aid, L"DateInnerTextBlock") == 0)) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                cr.right > cr.left && cr.bottom > cr.top &&
+                cr.right > st->tr->left && cr.left < st->tr->right &&
+                cr.bottom > st->tr->top - 4 && cr.top < st->tr->bottom + 4) {
+                if (!st->has_u_text) { st->u_text = cr; st->has_u_text = TRUE; }
+                else { UnionRect(&st->u_text, &st->u_text, &cr); }
+            }
+        }
+
+        if (cls && wcscmp(cls, L"SystemTray.DateTimeIconContent") == 0) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                uia_rect_in_tray(&cr, st->tr)) {
+                st->r_dt = cr;
+                st->has_dt = TRUE;
+            }
+        }
+
+        if (cls && wcscmp(cls, L"SystemTray.OmniButtonLeft") == 0) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                uia_rect_in_tray(&cr, st->tr)) {
+                st->r_omni_left = cr;
+                st->has_omni_left = TRUE;
+            }
+        }
+
+        if ((aid && wcscmp(aid, L"NotificationCenterButton") == 0) ||
+            (cls && wcscmp(cls, L"ClockButton") == 0)) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                uia_rect_in_tray(&cr, st->tr)) {
+                st->r_nc = cr;
+                st->has_nc = TRUE;
+            }
+        }
+
+        if (cls && wcscmp(cls, L"SystemTray.OmniButton") == 0) {
+            if (!(aid && wcscmp(aid, L"ControlCenterButton") == 0)) {
+                RECT cr = {0};
+                if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                    uia_rect_in_tray(&cr, st->tr)) {
+                    if (!st->has_omni || cr.right > st->r_omni.right) {
+                        st->r_omni = cr;
+                        st->has_omni = TRUE;
+                    }
+                }
+            }
+        }
+
+        if (st->tray_btn_count < MAX_TRAY_BTNS && cls &&
+            wcsncmp(cls, L"SystemTray.", 11) == 0 &&
+            wcscmp(cls, L"SystemTray.OmniButtonLeft") != 0 &&
+            wcscmp(cls, L"SystemTray.DateTimeIconContent") != 0) {
+            RECT cr = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
+                cr.right > cr.left && cr.bottom > cr.top &&
+                cr.right > st->tr->left && cr.left < st->tr->right &&
+                cr.bottom > st->tr->top - 4 && cr.top < st->tr->bottom + 4) {
+                st->tray_btns[st->tray_btn_count++] = cr;
+            }
+        }
+    }
+
+    if (cls) SysFreeString(cls);
+    if (aid) SysFreeString(aid);
+
+    if (skip_subtree) return;
+
+    IUIAutomationElement *child = NULL;
+    if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElement(walker, el, &child))) {
+        while (child) {
+            uia_scan_node(walker, child, depth + 1, st);
+            IUIAutomationElement *next = NULL;
+            IUIAutomationTreeWalker_GetNextSiblingElement(walker, child, &next);
+            IUIAutomationElement_Release(child);
+            child = next;
+        }
+    }
+}
+
+static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect,
+                                     int *out_left_limit, BOOL *out_has_left_limit,
+                                     int *out_right_limit, BOOL *out_has_right_limit) {
+    if (out_has_left_limit) *out_has_left_limit = FALSE;
+    if (out_has_right_limit) *out_has_right_limit = FALSE;
     if (!IsWindow(tray_hwnd) || !out_rect) return FALSE;
     RECT tr = {0};
     if (!GetWindowRect(tray_hwnd, &tr)) return FALSE;
@@ -1266,58 +1413,56 @@ static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect) {
     if (g_uia) {
         IUIAutomationElement *root = NULL;
         if (SUCCEEDED(IUIAutomation_ElementFromHandle(g_uia, tray_hwnd, &root)) && root) {
-            VARIANT v;
-            VariantInit(&v);
-            v.vt = VT_BSTR;
-            v.bstrVal = SysAllocString(L"SystemTray.OmniButton");
-            IUIAutomationCondition *cond = NULL;
-            if (v.bstrVal && SUCCEEDED(IUIAutomation_CreatePropertyCondition(g_uia, UIA_ClassNamePropertyId, v, &cond)) && cond) {
-                IUIAutomationElement *omni = NULL;
-                if (SUCCEEDED(IUIAutomationElement_FindFirst(root, TreeScope_Descendants, cond, &omni)) && omni) {
-                    IUIAutomationTreeWalker *walker = NULL;
-                    RECT u = {0};
-                    BOOL has_u = FALSE;
-                    if (SUCCEEDED(IUIAutomation_get_RawViewWalker(g_uia, &walker)) && walker) {
-                        IUIAutomationElement *child = NULL;
-                        if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElement(walker, omni, &child))) {
-                            while (child) {
-                                BSTR aid = NULL;
-                                if (SUCCEEDED(IUIAutomationElement_get_CurrentAutomationId(child, &aid)) && aid) {
-                                    if (wcscmp(aid, L"TimeInnerTextBlock") == 0 ||
-                                        wcscmp(aid, L"DateInnerTextBlock") == 0) {
-                                        RECT cr = {0};
-                                        if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(child, &cr)) &&
-                                            cr.right > cr.left && cr.bottom > cr.top) {
-                                            if (!has_u) { u = cr; has_u = TRUE; }
-                                            else { UnionRect(&u, &u, &cr); }
-                                        }
-                                    }
-                                    SysFreeString(aid);
-                                }
-                                IUIAutomationElement *next = NULL;
-                                IUIAutomationTreeWalker_GetNextSiblingElement(walker, child, &next);
-                                IUIAutomationElement_Release(child);
-                                child = next;
-                            }
-                        }
-                        IUIAutomationTreeWalker_Release(walker);
-                    }
-                    if (has_u) {
-                        *out_rect = u;
-                        found = TRUE;
-                    } else {
-                        RECT omr = {0};
-                        if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(omni, &omr)) &&
-                            omr.right > omr.left && omr.bottom > omr.top) {
-                            *out_rect = omr;
-                            found = TRUE;
-                        }
-                    }
-                    IUIAutomationElement_Release(omni);
+            IUIAutomationTreeWalker *walker = NULL;
+            if (SUCCEEDED(IUIAutomation_get_RawViewWalker(g_uia, &walker)) && walker) {
+                UiaTrayScan st;
+                ZeroMemory(&st, sizeof(st));
+                st.tr = &tr;
+                uia_scan_node(walker, root, 0, &st);
+                IUIAutomationTreeWalker_Release(walker);
+
+                if (st.has_u_text && uia_rect_in_tray(&st.u_text, &tr)) {
+                    *out_rect = st.u_text;
+                    found = TRUE;
+                } else if (st.has_dt) {
+                    *out_rect = st.r_dt;
+                    found = TRUE;
+                } else if (st.has_omni_left) {
+                    *out_rect = st.r_omni_left;
+                    found = TRUE;
+                } else if (st.has_nc) {
+                    *out_rect = st.r_nc;
+                    found = TRUE;
+                } else if (st.has_omni) {
+                    *out_rect = st.r_omni;
+                    found = TRUE;
                 }
-                IUIAutomationCondition_Release(cond);
+
+                if (found) {
+                    int mid_x = (out_rect->left + out_rect->right) / 2;
+                    int best_l = tr.left;
+                    BOOL has_l = FALSE;
+                    int best_r = tr.right;
+                    BOOL has_r = FALSE;
+                    for (int i = 0; i < st.tray_btn_count; i++) {
+                        RECT b = st.tray_btns[i];
+                        if (b.left <= mid_x && b.right >= mid_x) continue;
+                        if (b.right <= out_rect->left + 4) {
+                            if (!has_l || b.right > best_l) { best_l = b.right; has_l = TRUE; }
+                        } else if (b.left >= out_rect->right - 4) {
+                            if (!has_r || b.left < best_r) { best_r = b.left; has_r = TRUE; }
+                        }
+                    }
+                    if (has_l && out_left_limit && out_has_left_limit) {
+                        *out_left_limit = best_l;
+                        *out_has_left_limit = TRUE;
+                    }
+                    if (has_r && out_right_limit && out_has_right_limit) {
+                        *out_right_limit = best_r;
+                        *out_has_right_limit = TRUE;
+                    }
+                }
             }
-            VariantClear(&v);
             IUIAutomationElement_Release(root);
         }
     }
@@ -1325,20 +1470,14 @@ static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect) {
     if (!found) {
         HWND notify = FindWindowExW(tray_hwnd, NULL, L"TrayNotifyWnd", NULL);
         HWND clk = notify ? FindWindowExW(notify, NULL, L"TrayClockWClass", NULL) : NULL;
+        if (!clk) clk = FindWindowExW(tray_hwnd, NULL, L"ClockButton", NULL);
         RECT cr = {0};
-        if (clk && GetWindowRect(clk, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+        if (clk && GetWindowRect(clk, &cr) && uia_rect_in_tray(&cr, &tr)) {
             *out_rect = cr;
             found = TRUE;
         }
     }
 
-    /* Sanity check: detected rect must lie inside the taskbar */
-    if (found) {
-        if (out_rect->right <= tr.left || out_rect->left >= tr.right ||
-            (out_rect->right - out_rect->left) < 20 || (out_rect->right - out_rect->left) > 400) {
-            found = FALSE;
-        }
-    }
     return found;
 }
 
@@ -1361,8 +1500,9 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
         ReleaseDC(ci->hwnd, hdc);
     }
 
+    int text_w = (s1.cx > s2.cx ? s1.cx : s2.cx);
     int pad_x = dpi_scale(g_cfg.padding_x, ci->dpi);
-    int clock_w = (s1.cx > s2.cx ? s1.cx : s2.cx) + pad_x * 2;
+    int clock_w = text_w + pad_x * 2;
     int min_w = dpi_scale(g_cfg.min_width, ci->dpi);
     if (clock_w < min_w) clock_w = min_w;
 
@@ -1376,6 +1516,11 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
         int nat_w = (ci->native_rect.right - ci->native_rect.left) + pad_nat * 2;
         if (clock_w < nat_w) clock_w = nat_w;
         out_rect->right = ci->native_rect.right + pad_nat + off_x;
+        if (ci->has_right_limit && off_x == 0 && out_rect->right > ci->right_limit - 1) {
+            int min_r = ci->native_rect.right + dpi_scale(2, ci->dpi);
+            int lim_r = ci->right_limit - 1;
+            out_rect->right = (lim_r >= min_r) ? lim_r : min_r;
+        }
         if (out_rect->right > tr.right - 2) out_rect->right = tr.right - 2;
     } else {
         int fallback_off = (cfg_right_off >= 0) ? cfg_right_off : (ci->is_primary ? 14 : 8);
@@ -1390,6 +1535,17 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
     }
 
     out_rect->left   = out_rect->right - total_w;
+    if (cfg_right_off < 0 && ci->has_native_rect && ci->has_left_limit && !inline_metrics &&
+        off_x == 0 && out_rect->left < ci->left_limit + 1) {
+        int min_pad = dpi_scale(2, ci->dpi);
+        int min_cw = text_w + min_pad * 2;
+        int min_nat_left = ci->native_rect.left - min_pad;
+        int max_left = out_rect->right - min_cw;
+        if (max_left > min_nat_left) max_left = min_nat_left;
+        int target_left = ci->left_limit + 1;
+        if (target_left > max_left) target_left = max_left;
+        if (target_left > out_rect->left) out_rect->left = target_left;
+    }
     out_rect->top    = tr.top + margin_v + off_y;
     out_rect->bottom = tr.bottom - margin_v + off_y;
 }
@@ -2012,9 +2168,15 @@ static void update_all_clocks(BOOL force_layout) {
         if (cfg_right_off < 0 && (force_layout || !ci->last_uia_ms || (now - ci->last_uia_ms) >= 4000)) {
             ci->last_uia_ms = now;
             RECT nat = {0};
-            if (detect_native_clock_rect(ci->tray_hwnd, &nat)) {
+            int llim = 0, rlim = 0;
+            BOOL has_llim = FALSE, has_rlim = FALSE;
+            if (detect_native_clock_rect(ci->tray_hwnd, &nat, &llim, &has_llim, &rlim, &has_rlim)) {
                 ci->native_rect = nat;
                 ci->has_native_rect = TRUE;
+                ci->left_limit = llim;
+                ci->has_left_limit = has_llim;
+                ci->right_limit = rlim;
+                ci->has_right_limit = has_rlim;
             }
         }
 
