@@ -2505,13 +2505,14 @@ static void add_clock_for_taskbar(HWND tray_hwnd, BOOL is_primary) {
     ci->dpi = GetDpiForWindow(tray_hwnd);
     if (!ci->dpi) ci->dpi = 96;
 
+    /* Owned by tray_hwnd so Win32 atomically keeps the overlay above the taskbar (zero flicker) */
     ci->hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         L"ClockPatoOverlay",
         L"clock-pato",
         WS_POPUP,
         0, 0, 100, 40,
-        NULL, NULL, g_hinst, NULL);
+        tray_hwnd, NULL, g_hinst, NULL);
     if (!ci->hwnd) return;
 
     /* Native tooltip attached to overlay */
@@ -2539,7 +2540,7 @@ static void add_clock_for_taskbar(HWND tray_hwnd, BOOL is_primary) {
             L"clock-pato-metrics",
             WS_POPUP,
             0, 0, 80, 40,
-            NULL, NULL, g_hinst, NULL);
+            tray_hwnd, NULL, g_hinst, NULL);
         if (ci->hwnd_metrics) {
             ci->hwnd_metrics_tip = CreateWindowExW(
                 WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
@@ -2625,7 +2626,7 @@ static void update_all_clocks(BOOL force_layout) {
     BOOL any_invalid_tray = FALSE;
     for (int i = 0; i < g_clock_count; i++) {
         ClockInstance *ci = &g_clocks[i];
-        if (!IsWindow(ci->tray_hwnd)) {
+        if (!IsWindow(ci->tray_hwnd) || !IsWindow(ci->hwnd)) {
             any_invalid_tray = TRUE;
             continue;
         }
