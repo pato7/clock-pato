@@ -70,6 +70,7 @@
 #define ID_MENU_EDIT_INI 2005
 #define ID_MENU_REFRESH  2006
 #define ID_MENU_UPDATE   2008
+#define ID_MENU_HELP     2009
 #define ID_MENU_EXIT     2007
 
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -100,6 +101,8 @@
 #define IDC_BTN_CLOSE    3019
 #define IDC_LBL_STATUS   3020
 #define IDC_CB_MPOS      3021
+#define IDC_BTN_HELP     3022
+#define IDC_BTN_DOCS     3023
 
 typedef enum {
     MON_ALL       = 0,
@@ -2114,27 +2117,97 @@ static BOOL winhttp_get_text(const wchar_t *host, const wchar_t *path,
     return ok;
 }
 
+static const char *find_json_obj_end(const char *obj_start) {
+    if (!obj_start || *obj_start != '{') return NULL;
+    int depth = 0;
+    BOOL in_str = FALSE;
+    for (const char *p = obj_start; *p; p++) {
+        if (in_str) {
+            if (*p == '\\' && p[1]) { p++; continue; }
+            if (*p == '"') in_str = FALSE;
+        } else {
+            if (*p == '"') in_str = TRUE;
+            else if (*p == '{') depth++;
+            else if (*p == '}') {
+                depth--;
+                if (depth == 0) return p;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void show_help_dialog(HWND owner) {
+    const wchar_t *help_txt =
+        L"Formát času a dátumu (1. a 2. riadok):\n"
+        L"  %#H / %H   hodina bez nuly (9) / s nulou (09)\n"
+        L"  %M, %S     minúty, sekundy   |   %I, %p   12h + AM/PM\n"
+        L"  %#d, %#m   deň, mesiac       |   %Y / %y  2026 / 26\n"
+        L"  %a / %A    deň v týždni skratka (po) / celý (pondelok)\n"
+        L"  %b / %B    mesiac skratka / celý   |   %V  ISO týždeň\n\n"
+        L"Placeholdery metrík (bez jednotiek):\n"
+        L"  {ram_used}  {ram_free}  {ram_total}  {ram_pct_val}\n"
+        L"  {w} (spotreba W)   {temp} (CPU °C)   {bat_val}\n"
+        L"  {rpm} (ventilátor) {rpm_k} (tisíce, napr. 2.3)  {hw_val:Názov}\n\n"
+        L"Placeholdery metrík (s jednotkou):\n"
+        L"  {ram_pct}  {power}  {bat_pct}  {cpu_temp}  {fan}  {hw:Názov}\n\n"
+        L"Tipy:\n"
+        L"  • Odsadenie -1 = automatické zarovnanie nad natívne hodiny.\n"
+        L"  • HWiNFO bez 12h limitu: Sensor Settings → HWiNFO Gadget.\n\n"
+        L"Chceš otvoriť kompletnú online dokumentáciu na GitHube?";
+
+    if (MessageBoxW(owner, help_txt, L"clock-pato — Pomocník a parametre",
+            MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDYES) {
+        ShellExecuteW(NULL, L"open",
+            L"https://github.com/pato7/clock-pato#configuration-clock-patoini",
+            NULL, NULL, SW_SHOWNORMAL);
+    }
+}
+
 static BOOL winhttp_download_url_to_file(const wchar_t *url, const wchar_t *dest_path) {
     URL_COMPONENTSW uc;
     ZeroMemory(&uc, sizeof(uc));
     uc.dwStructSize = sizeof(uc);
-    wchar_t host[256] = {0}, path[1024] = {0};
+    wchar_t host[256] = {0};
+    wchar_t *path = (wchar_t *)calloc(4096, sizeof(wchar_t));
+    wchar_t *extra = (wchar_t *)calloc(4096, sizeof(wchar_t));
+    if (!path || !extra) {
+        free(path); free(extra);
+        return FALSE;
+    }
     uc.lpszHostName = host; uc.dwHostNameLength = 256;
-    uc.lpszUrlPath  = path; uc.dwUrlPathLength  = 1024;
-    if (!WinHttpCrackUrl(url, 0, 0, &uc)) return FALSE;
+    uc.lpszUrlPath  = path; uc.dwUrlPathLength  = 4096;
+    uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 4096;
+    if (!WinHttpCrackUrl(url, 0, 0, &uc)) {
+        free(path); free(extra);
+        return FALSE;
+    }
+
+    wchar_t *full_path = (wchar_t *)calloc(8192, sizeof(wchar_t));
+    if (!full_path) {
+        free(path); free(extra);
+        return FALSE;
+    }
+    swprintf(full_path, 8192, L"%s%s", path, extra);
+    free(path);
+    free(extra);
 
     HINTERNET hSess = WinHttpOpen(L"clock-pato/1.0",
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSess) return FALSE;
+    if (!hSess) { free(full_path); return FALSE; }
     WinHttpSetTimeouts(hSess, 10000, 10000, 20000, 60000);
 
     HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT, 0);
-    if (!hConn) { WinHttpCloseHandle(hSess); return FALSE; }
+    if (!hConn) { WinHttpCloseHandle(hSess); free(full_path); return FALSE; }
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, NULL,
+    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", full_path, NULL,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    free(full_path);
     if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); return FALSE; }
+
+    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
 
     BOOL ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
               WinHttpReceiveResponse(hReq, NULL);
@@ -2209,7 +2282,8 @@ static BOOL perform_self_update(const UpdateCheckResult *res) {
     swprintf(new_exe, MAX_PATH + 8, L"%s.new", exe);
     swprintf(old_exe, MAX_PATH + 8, L"%s.old", exe);
 
-    wchar_t dl_url[1024] = {0};
+    wchar_t *dl_url = (wchar_t *)calloc(4096, sizeof(wchar_t));
+    if (!dl_url) return FALSE;
     wchar_t token[128] = {0};
     get_effective_gh_token(token, 128);
 
@@ -2219,14 +2293,19 @@ static BOOL perform_self_update(const UpdateCheckResult *res) {
         swprintf(apath, 256, L"/repos/pato7/clock-pato/releases/assets/%hs", res->asset_id);
         DWORD st = 0;
         winhttp_get_text(L"api.github.com", apath, token, L"application/octet-stream",
-            TRUE, &st, NULL, NULL, dl_url, 1024);
+            TRUE, &st, NULL, NULL, dl_url, 4096);
     }
     if (!dl_url[0] && res->download_url[0]) {
-        MultiByteToWideChar(CP_UTF8, 0, res->download_url, -1, dl_url, 1024);
+        MultiByteToWideChar(CP_UTF8, 0, res->download_url, -1, dl_url, 4096);
     }
-    if (!dl_url[0]) return FALSE;
+    if (!dl_url[0]) {
+        free(dl_url);
+        return FALSE;
+    }
 
-    if (!winhttp_download_url_to_file(dl_url, new_exe)) {
+    BOOL dl_ok = winhttp_download_url_to_file(dl_url, new_exe);
+    free(dl_url);
+    if (!dl_ok) {
         return FALSE;
     }
 
@@ -2291,13 +2370,18 @@ static DWORD WINAPI update_check_thread(LPVOID param) {
                 hit = strstr(assets, name_pat);
             }
             if (hit) {
-                /* Look back to object opening '{' to get numeric asset id, and forward to '}' for browser_download_url */
+                /* Walk back to the opening '{' of the asset object and match its balanced closing '}' */
                 const char *obj_start = hit;
                 while (obj_start > assets && *obj_start != '{') obj_start--;
-                const char *obj_end = strchr(hit, '}');
+                const char *obj_end = find_json_obj_end(obj_start);
                 json_extract_digits(obj_start, hit, "id", res->asset_id, sizeof(res->asset_id));
                 json_extract_string(hit, obj_end, "browser_download_url", res->download_url, sizeof(res->download_url));
             }
+        }
+        if (!res->download_url[0] && tag_utf8[0]) {
+            snprintf(res->download_url, sizeof(res->download_url),
+                "https://github.com/pato7/clock-pato/releases/download/%s/%s",
+                tag_utf8, UPDATE_ASSET_NAME);
         }
     }
     if (body) free(body);
@@ -2333,6 +2417,7 @@ static void show_context_menu(HWND owner, POINT pt) {
     AppendMenuW(hm, MF_STRING, ID_MENU_RELOAD,   L"Znovu načítať clock-pato.ini");
     AppendMenuW(hm, MF_STRING, ID_MENU_EDIT_INI, L"Otvoriť clock-pato.ini");
     AppendMenuW(hm, MF_STRING, ID_MENU_UPDATE,   L"Skontrolovať aktualizácie...");
+    AppendMenuW(hm, MF_STRING, ID_MENU_HELP,     L"Pomocník / Dokumentácia...");
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hm, MF_STRING, ID_MENU_EXIT,     L"Ukončiť clock-pato");
 
@@ -2375,6 +2460,9 @@ static void show_context_menu(HWND owner, POINT pt) {
             break;
         case ID_MENU_UPDATE:
             start_update_check(TRUE);
+            break;
+        case ID_MENU_HELP:
+            show_help_dialog(owner);
             break;
         case ID_MENU_EXIT:
             PostQuitMessage(0);
@@ -3369,11 +3457,18 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             y += dpi_scale(14, dpi);
 
             /* Bottom Action Bar (modern owner-draw rounded buttons) */
-            int bw = dpi_scale(98, dpi), bh = dpi_scale(32, dpi);
-            int bgap = dpi_scale(10, dpi);
+            int bw = dpi_scale(86, dpi), bh = dpi_scale(32, dpi);
+            int bgap = dpi_scale(8, dpi);
             int bx_close = pad + card_w - bw;
             int bx_apply = bx_close - bgap - bw;
             int bx_save  = bx_apply - bgap - bw;
+
+            CreateWindowW(L"BUTTON", L"? Pomocník",
+                WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
+                pad, y, dpi_scale(92, dpi), bh, hwnd, (HMENU)(INT_PTR)IDC_BTN_HELP, g_hinst, NULL);
+            CreateWindowW(L"BUTTON", L"Dokumentácia",
+                WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
+                pad + dpi_scale(92, dpi) + bgap, y, dpi_scale(98, dpi), bh, hwnd, (HMENU)(INT_PTR)IDC_BTN_DOCS, g_hinst, NULL);
 
             CreateWindowW(L"BUTTON", L"Uložiť",
                 WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW|BS_DEFPUSHBUTTON,
@@ -3480,6 +3575,16 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                     SetDlgItemTextW(hwnd, IDC_LBL_STATUS, L"Uložené a aplikované.");
                     InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
                 }
+                return 0;
+            }
+            if (id == IDC_BTN_HELP) {
+                show_help_dialog(hwnd);
+                return 0;
+            }
+            if (id == IDC_BTN_DOCS) {
+                ShellExecuteW(NULL, L"open",
+                    L"https://github.com/pato7/clock-pato#configuration-clock-patoini",
+                    NULL, NULL, SW_SHOWNORMAL);
                 return 0;
             }
             if (id == IDC_BTN_CLOSE || id == IDCANCEL) {
