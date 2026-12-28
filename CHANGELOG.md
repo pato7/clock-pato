@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- Built-in **Pomocník / Dokumentácia** quick reference dialog listing all date/time format tokens and metric placeholders (both unitless and with units), plus direct **Dokumentácia** button in Settings and **Pomocník / Dokumentácia...** item in the context menu linking to the online GitHub documentation.
+
+### Fixed
+- Fixed GitHub Releases self-updater failing to extract `browser_download_url` because `strchr(hit, '}')` stopped at the nested `"uploader": { ... }` object before reaching `browser_download_url`; replaced with balanced JSON brace matching (`find_json_obj_end`) plus direct release download URL fallback.
+- Fixed WinHTTP asset download for long presigned redirect URLs by expanding URL/path/query buffers to 4096 chars and explicitly concatenating `lpszUrlPath` + `lpszExtraInfo` with `WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`.
+
 ## [0.2.2] - 2026-12-28
 
 ### Fixed
