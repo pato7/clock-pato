@@ -173,6 +173,8 @@ typedef struct {
     int     bat_pct;
 } SysMetrics;
 
+#define MAX_LEFT_UIA_RECTS 16
+
 typedef struct {
     HWND     hwnd;
     HWND     hwnd_tip;
@@ -190,6 +192,8 @@ typedef struct {
     BOOL     has_left_limit;
     int      right_limit;
     BOOL     has_right_limit;
+    RECT     left_uia_rects[MAX_LEFT_UIA_RECTS];
+    int      left_uia_count;
     ULONGLONG last_uia_ms;
     COLORREF bg_color;
     BOOL     bg_valid;
@@ -1323,6 +1327,8 @@ typedef struct {
     BOOL has_omni;
     RECT tray_btns[MAX_TRAY_BTNS];
     int  tray_btn_count;
+    RECT left_rects[MAX_LEFT_UIA_RECTS];
+    int  left_rect_count;
 } UiaTrayScan;
 
 static void uia_scan_node(IUIAutomationTreeWalker *walker, IUIAutomationElement *el,
@@ -1334,6 +1340,35 @@ static void uia_scan_node(IUIAutomationTreeWalker *walker, IUIAutomationElement 
     BSTR aid = NULL;
     IUIAutomationElement_get_CurrentClassName(el, &cls);
     IUIAutomationElement_get_CurrentAutomationId(el, &aid);
+
+    /* Capture left-side Windows 11 taskbar widgets (Widgets/Weather, Start, Search, etc.) before skip_subtree */
+    if (st->left_rect_count < MAX_LEFT_UIA_RECTS) {
+        BOOL is_left_widget = FALSE;
+        if (aid && (wcsstr(aid, L"Widget") != NULL ||
+                    wcscmp(aid, L"StartButton") == 0 ||
+                    wcscmp(aid, L"SearchButton") == 0 ||
+                    wcscmp(aid, L"TaskViewButton") == 0)) {
+            is_left_widget = TRUE;
+        } else if (cls && (wcsstr(cls, L"Widgets") != NULL ||
+                           wcsstr(cls, L"ExperienceToggle") != NULL ||
+                           wcsstr(cls, L"SearchBox") != NULL ||
+                           wcsstr(cls, L"TaskListButton") != NULL)) {
+            is_left_widget = TRUE;
+        }
+        if (is_left_widget) {
+            RECT cr = {0};
+            int tr_w = st->tr->right - st->tr->left;
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr))) {
+                int w = cr.right - cr.left;
+                int h = cr.bottom - cr.top;
+                if (w >= 16 && w < tr_w / 2 && h > 0 &&
+                    cr.left >= st->tr->left - 4 && cr.left < st->tr->left + tr_w / 2 &&
+                    cr.bottom > st->tr->top - 4 && cr.top < st->tr->bottom + 4) {
+                    st->left_rects[st->left_rect_count++] = cr;
+                }
+            }
+        }
+    }
 
     BOOL skip_subtree = FALSE;
     if (cls && cls[0]) {
@@ -1437,9 +1472,11 @@ static void uia_scan_node(IUIAutomationTreeWalker *walker, IUIAutomationElement 
 
 static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect,
                                      int *out_left_limit, BOOL *out_has_left_limit,
-                                     int *out_right_limit, BOOL *out_has_right_limit) {
+                                     int *out_right_limit, BOOL *out_has_right_limit,
+                                     RECT *out_left_rects, int *out_left_count, int max_left) {
     if (out_has_left_limit) *out_has_left_limit = FALSE;
     if (out_has_right_limit) *out_has_right_limit = FALSE;
+    if (out_left_count) *out_left_count = 0;
     if (!IsWindow(tray_hwnd) || !out_rect) return FALSE;
     RECT tr = {0};
     if (!GetWindowRect(tray_hwnd, &tr)) return FALSE;
@@ -1455,6 +1492,12 @@ static BOOL detect_native_clock_rect(HWND tray_hwnd, RECT *out_rect,
                 st.tr = &tr;
                 uia_scan_node(walker, root, 0, &st);
                 IUIAutomationTreeWalker_Release(walker);
+
+                if (out_left_rects && out_left_count && max_left > 0) {
+                    int n = st.left_rect_count < max_left ? st.left_rect_count : max_left;
+                    for (int i = 0; i < n; i++) out_left_rects[i] = st.left_rects[i];
+                    *out_left_count = n;
+                }
 
                 if (st.has_u_text && uia_rect_in_tray(&st.u_text, &tr)) {
                     *out_rect = st.u_text;
@@ -1596,6 +1639,68 @@ typedef struct {
     BOOL moved;
 } MetricsAvoidCtx;
 
+static void metrics_avoid_rect(MetricsAvoidCtx *ctx, const RECT *r) {
+    if (ctx->from_left) {
+        int cand_l = ctx->left_anchor;
+        int cand_r = ctx->left_anchor + ctx->mw;
+        if (r->left < cand_r && r->right > cand_l - ctx->gap) {
+            int new_anchor = r->right + ctx->gap;
+            if (new_anchor > ctx->left_anchor) {
+                ctx->left_anchor = new_anchor;
+                ctx->moved = TRUE;
+            }
+        }
+    } else {
+        int cand_l = ctx->right_anchor - ctx->mw;
+        int cand_r = ctx->right_anchor;
+        if (r->right > cand_l && r->left < cand_r + ctx->gap) {
+            int new_anchor = r->left - ctx->gap;
+            if (new_anchor < ctx->right_anchor) {
+                ctx->right_anchor = new_anchor;
+                ctx->moved = TRUE;
+            }
+        }
+    }
+}
+
+typedef struct {
+    MetricsAvoidCtx *mctx;
+    RECT             tray_rect;
+    DWORD            self_pid;
+} TopWidgetAvoidCtx;
+
+static BOOL CALLBACK enum_top_widgets_avoid(HWND hwnd, LPARAM lp) {
+    TopWidgetAvoidCtx *tctx = (TopWidgetAvoidCtx *)lp;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == tctx->self_pid) return TRUE;
+
+    RECT r = {0};
+    if (!GetWindowRect(hwnd, &r)) return TRUE;
+    int w = r.right - r.left;
+    int h = r.bottom - r.top;
+    int tr_w = tctx->tray_rect.right - tctx->tray_rect.left;
+    int tr_h = tctx->tray_rect.bottom - tctx->tray_rect.top;
+    /* Only consider compact floating widgets sitting inside the taskbar band */
+    if (w <= 12 || h <= 12 || w >= tr_w / 2 || h > tr_h + 16) return TRUE;
+    if (r.top < tctx->tray_rect.top - 12 || r.bottom > tctx->tray_rect.bottom + 12) return TRUE;
+    if (r.right <= tctx->tray_rect.left || r.left >= tctx->tray_rect.right) return TRUE;
+
+    wchar_t cls[64] = {0};
+    GetClassNameW(hwnd, cls, 64);
+    if (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+        wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        wcscmp(cls, L"ClockPatoOverlay") == 0 ||
+        wcscmp(cls, L"tooltips_class32") == 0) {
+        return TRUE;
+    }
+
+    metrics_avoid_rect(tctx->mctx, &r);
+    return TRUE;
+}
+
 static BOOL CALLBACK enum_tray_children_avoid(HWND hwnd, LPARAM lp) {
     MetricsAvoidCtx *ctx = (MetricsAvoidCtx *)lp;
     if (hwnd == ctx->notify_hwnd || !IsWindowVisible(hwnd)) return TRUE;
@@ -1619,29 +1724,7 @@ static BOOL CALLBACK enum_tray_children_avoid(HWND hwnd, LPARAM lp) {
         return TRUE;
     }
 
-    if (ctx->from_left) {
-        int cand_l = ctx->left_anchor;
-        int cand_r = ctx->left_anchor + ctx->mw;
-        /* If this taskbar widget overlaps [cand_l, cand_r], shift right of it */
-        if (r.left < cand_r && r.right > cand_l - ctx->gap) {
-            int new_anchor = r.right + ctx->gap;
-            if (new_anchor > ctx->left_anchor) {
-                ctx->left_anchor = new_anchor;
-                ctx->moved = TRUE;
-            }
-        }
-    } else {
-        int cand_l = ctx->right_anchor - ctx->mw;
-        int cand_r = ctx->right_anchor;
-        /* If this taskbar widget overlaps [cand_l, cand_r], shift left of it */
-        if (r.right > cand_l && r.left < cand_r + ctx->gap) {
-            int new_anchor = r.left - ctx->gap;
-            if (new_anchor < ctx->right_anchor) {
-                ctx->right_anchor = new_anchor;
-                ctx->moved = TRUE;
-            }
-        }
-    }
+    metrics_avoid_rect(ctx, &r);
     return TRUE;
 }
 
@@ -1685,9 +1768,14 @@ static BOOL compute_metrics_rect(ClockInstance *ci, RECT *out_rect) {
             .right_anchor = 0,
             .moved        = FALSE
         };
-        for (int pass = 0; pass < 4; pass++) {
+        TopWidgetAvoidCtx tctx = { .mctx = &ctx, .tray_rect = tr, .self_pid = GetCurrentProcessId() };
+        for (int pass = 0; pass < 6; pass++) {
             ctx.moved = FALSE;
             EnumChildWindows(ci->tray_hwnd, enum_tray_children_avoid, (LPARAM)&ctx);
+            EnumWindows(enum_top_widgets_avoid, (LPARAM)&tctx);
+            for (int ui = 0; ui < ci->left_uia_count; ui++) {
+                metrics_avoid_rect(&ctx, &ci->left_uia_rects[ui]);
+            }
             if (!ctx.moved) break;
         }
         out_rect->left   = ctx.left_anchor;
@@ -1707,9 +1795,11 @@ static BOOL compute_metrics_rect(ClockInstance *ci, RECT *out_rect) {
         .right_anchor = nr.left - gap,
         .moved        = FALSE
     };
-    for (int pass = 0; pass < 4; pass++) {
+    TopWidgetAvoidCtx tctx = { .mctx = &ctx, .tray_rect = tr, .self_pid = GetCurrentProcessId() };
+    for (int pass = 0; pass < 6; pass++) {
         ctx.moved = FALSE;
         EnumChildWindows(ci->tray_hwnd, enum_tray_children_avoid, (LPARAM)&ctx);
+        EnumWindows(enum_top_widgets_avoid, (LPARAM)&tctx);
         if (!ctx.moved) break;
     }
 
@@ -2611,12 +2701,21 @@ static void update_all_clocks(BOOL force_layout) {
         }
 
         int cfg_right_off = ci->is_primary ? g_cfg.primary_right_offset : g_cfg.secondary_right_offset;
-        if (cfg_right_off < 0 && (force_layout || !ci->last_uia_ms || (now - ci->last_uia_ms) >= 4000)) {
+        BOOL need_uia = (cfg_right_off < 0) ||
+                        (ci->is_primary && g_cfg.show_metrics && g_cfg.metrics_pos == METRICS_POS_LEFT);
+        if (need_uia && (force_layout || !ci->last_uia_ms || (now - ci->last_uia_ms) >= 4000)) {
             ci->last_uia_ms = now;
             RECT nat = {0};
             int llim = 0, rlim = 0;
             BOOL has_llim = FALSE, has_rlim = FALSE;
-            if (detect_native_clock_rect(ci->tray_hwnd, &nat, &llim, &has_llim, &rlim, &has_rlim)) {
+            RECT lrects[MAX_LEFT_UIA_RECTS];
+            int lcnt = 0;
+            BOOL nat_ok = detect_native_clock_rect(ci->tray_hwnd, &nat,
+                &llim, &has_llim, &rlim, &has_rlim,
+                lrects, &lcnt, MAX_LEFT_UIA_RECTS);
+            for (int li = 0; li < lcnt; li++) ci->left_uia_rects[li] = lrects[li];
+            ci->left_uia_count = lcnt;
+            if (nat_ok) {
                 ci->native_rect = nat;
                 ci->has_native_rect = TRUE;
                 ci->left_limit = llim;
