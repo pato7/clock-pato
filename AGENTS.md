@@ -7,7 +7,7 @@ Natívny Win32 klon hodín v taskbare (náhrada za ElevenClock) v C pre Windows 
 - Nikdy necommitovať priamo na `main` a nepushovať na `main` — všetky zmeny cez vetvu a PR (`gh pr create`).
 - Najviac **1 otvorený PR** naraz. Používateľ merguje PR na GitHube.
 - SemVer v `VERSION` + história v `CHANGELOG.md` (Keep a Changelog, bez `[Unreleased]`).
-- Žiadne git tagy ani GitHub Releases bez výslovnej žiadosti používateľa.
+- **GitHub Release po každom code PR** (rozhodnutie používateľa 30. 12. 2026): po mergnutí každého PR, ktorý mení kód (zvyšuje `VERSION`), na čistom `main` spustiť `./build.sh` a hneď vydať GitHub Release `v<VERSION>` s priloženými oboma binárkami (`build/clock-pato-arm64.exe` a `build/clock-pato-x64.exe`), aby na všetkých PC okamžite fungoval vstavaný self-update. Pri PR len s dokumentáciou sa release nevytvára.
 
 ## Nastavenia projektu
 
