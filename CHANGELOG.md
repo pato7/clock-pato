@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-30
+
+### Fixed
+- Fixed Windows Thermal Zones temperature reading (`{cpu_temp}` / `{temp}`) picking up hot peripheral/PMIC outlier zones (such as `\_sb.tz37` reporting ~90 °C on Snapdragon X during charging) instead of CPU cores: now prefers primary CPU thermal zones (`tz0`–`tz6`, `tz99`, `thm0`, `tz00`/`tz01`, `cpu`/`pkg`) and filters out single-sensor outliers > 20 °C above the median.
+- Added optional `temp_sensor` key in `clock-pato.ini` to pin a specific thermal zone (e.g. `tz99`, `tz0`) or HWiNFO Gadget temperature sensor, and included the selected temperature source name in the hover tooltip.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

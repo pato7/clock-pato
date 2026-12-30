@@ -59,6 +59,7 @@ Súbor `clock-pato.ini` leží priamo vedľa `.exe` (vzor je v [`clock-pato.exam
 | `metrics_line1` | `{ram_used}/{ram_total}G` | 1. riadok widgetu metrík |
 | `metrics_line2` | `{power}` | 2. riadok widgetu metrík |
 | `hwinfo_sensor` | *(prázdne)* | Názov wattového senzora v HWiNFO (napr. `System`; prázdne = automatický výber) |
+| `temp_sensor` | *(prázdne)* | Voliteľný filter teplotného senzora/zóny (napr. `tz99`, `tz0` alebo HWiNFO názov; prázdne = auto CPU zóna) |
 | `check_updates` | `1` | Automatická kontrola nových vydaní na GitHub Releases po štarte (`1` / `0`) |
 
 ### Formátovacie značky času a dátumu (`line1`, `line2`)
