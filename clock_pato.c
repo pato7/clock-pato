@@ -142,6 +142,7 @@ typedef struct {
     wchar_t       metrics_line1[128];
     wchar_t       metrics_line2[128];
     wchar_t       hwinfo_sensor[128];
+    wchar_t       temp_sensor[64];
     BOOL          check_updates;
     wchar_t       github_token[128];
 } Config;
@@ -166,6 +167,7 @@ typedef struct {
     wchar_t power_source[64];
     BOOL    has_cpu_temp;
     double  cpu_temp_c;
+    wchar_t temp_source[64];
     BOOL    has_fan;
     double  fan_rpm;
     HwEntry hw_entries[MAX_HW_ENTRIES];
@@ -402,6 +404,7 @@ static void set_default_config(Config *c) {
     wcsncpy(c->metrics_line1, L"{ram_used}/{ram_total}G", 127);
     wcsncpy(c->metrics_line2, L"{power}", 127);
     c->hwinfo_sensor[0] = L'\0';
+    c->temp_sensor[0] = L'\0';
     c->check_updates = TRUE;
     c->github_token[0] = L'\0';
 }
@@ -450,6 +453,9 @@ static void save_config(void) {
     WritePrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_ini_path);
     WritePrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_ini_path);
     WritePrivateProfileStringW(L"General", L"hwinfo_sensor", g_cfg.hwinfo_sensor, g_ini_path);
+    if (g_cfg.temp_sensor[0]) {
+        WritePrivateProfileStringW(L"General", L"temp_sensor", g_cfg.temp_sensor, g_ini_path);
+    }
     WritePrivateProfileStringW(L"General", L"check_updates", g_cfg.check_updates ? L"1" : L"0", g_ini_path);
     if (g_cfg.github_token[0]) {
         WritePrivateProfileStringW(L"General", L"github_token", g_cfg.github_token, g_ini_path);
@@ -499,6 +505,7 @@ static void load_config(void) {
     GetPrivateProfileStringW(L"General", L"metrics_line1", g_cfg.metrics_line1, g_cfg.metrics_line1, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_cfg.metrics_line2, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"hwinfo_sensor", L"", g_cfg.hwinfo_sensor, 128, g_ini_path);
+    GetPrivateProfileStringW(L"General", L"temp_sensor", L"", g_cfg.temp_sensor, 64, g_ini_path);
     g_cfg.check_updates = GetPrivateProfileIntW(L"General", L"check_updates", 1, g_ini_path) != 0;
     GetPrivateProfileStringW(L"General", L"github_token", L"", g_cfg.github_token, 128, g_ini_path);
 }
@@ -709,6 +716,7 @@ static BOOL read_hwinfo_gadget_power(double *out_watts, wchar_t *out_label, size
 static void load_hwinfo_gadget_entries(void) {
     g_metrics.hw_count = 0;
     g_metrics.has_cpu_temp = FALSE;
+    g_metrics.temp_source[0] = L'\0';
     g_metrics.has_fan = FALSE;
 
     HKEY hk = NULL;
@@ -740,12 +748,20 @@ static void load_hwinfo_gadget_entries(void) {
         if (e->has_raw) {
             BOOL is_temp = (wcsstr(val_s, L"\x00B0" L"C") != NULL) || (wcsstr(val_s, L" C") != NULL);
             BOOL is_rpm  = (wcsstr(val_s, L"RPM") != NULL) || ci_contains_wide(lbl, L"fan");
-            if (is_temp && !g_metrics.has_cpu_temp &&
-                (ci_contains_wide(lbl, L"cpu") || ci_contains_wide(lbl, L"soc") ||
-                 ci_contains_wide(lbl, L"package") || ci_contains_wide(lbl, L"core") ||
-                 ci_contains_wide(lbl, L"temp"))) {
-                g_metrics.has_cpu_temp = TRUE;
-                g_metrics.cpu_temp_c = e->raw;
+            if (is_temp && !g_metrics.has_cpu_temp) {
+                BOOL match = FALSE;
+                if (g_cfg.temp_sensor[0]) {
+                    match = ci_contains_wide(lbl, g_cfg.temp_sensor);
+                } else {
+                    match = ci_contains_wide(lbl, L"cpu") || ci_contains_wide(lbl, L"soc") ||
+                            ci_contains_wide(lbl, L"package") || ci_contains_wide(lbl, L"core") ||
+                            ci_contains_wide(lbl, L"temp");
+                }
+                if (match) {
+                    g_metrics.has_cpu_temp = TRUE;
+                    g_metrics.cpu_temp_c = e->raw;
+                    swprintf(g_metrics.temp_source, 64, L"HWiNFO: %s", lbl);
+                }
             }
             if (is_rpm && !g_metrics.has_fan) {
                 g_metrics.has_fan = TRUE;
@@ -818,7 +834,23 @@ static BOOL read_asus_fan_rpm(double *out_rpm) {
 static PDH_HQUERY   g_pdh_query = NULL;
 static PDH_HCOUNTER g_pdh_temp_ctr = NULL;
 
-static BOOL read_thermal_zone_temp_c(double *out_c) {
+static BOOL is_primary_cpu_thermal_zone(const wchar_t *name) {
+    if (!name || !name[0]) return FALSE;
+    if (ci_contains_wide(name, L"cpu") || ci_contains_wide(name, L"pkg") ||
+        ci_contains_wide(name, L"thm0") || ci_contains_wide(name, L"tz00") ||
+        ci_contains_wide(name, L"tz01") || ci_contains_wide(name, L"tz99")) {
+        return TRUE;
+    }
+    /* Match low-numbered ACPI zones like \_sb.tz0 .. \_sb.tz6 (CPU/SoC cores on Snapdragon X & laptops) */
+    const wchar_t *p = wcsstr(name, L"tz");
+    if (!p) p = wcsstr(name, L"TZ");
+    if (p && p[2] >= L'0' && p[2] <= L'6' && (p[3] == L'\0' || p[3] < L'0' || p[3] > L'9')) {
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL read_thermal_zone_temp_c(double *out_c, wchar_t *out_src, size_t src_cap) {
     if (!g_pdh_query) {
         if (PdhOpenQueryW(NULL, 0, &g_pdh_query) != ERROR_SUCCESS) {
             g_pdh_query = NULL;
@@ -841,23 +873,82 @@ static BOOL read_thermal_zone_temp_c(double *out_c) {
     PDH_FMT_COUNTERVALUE_ITEM_W *items = (PDH_FMT_COUNTERVALUE_ITEM_W *)malloc(buf_sz);
     if (!items) return FALSE;
 
+    typedef struct { double c; wchar_t name[64]; BOOL primary; } TzSample;
+    TzSample samples[64];
+    int scnt = 0;
     BOOL found = FALSE;
-    double max_c = 0.0;
+    double best_c = 0.0;
+    wchar_t best_name[64] = {0};
+
     if (PdhGetFormattedCounterArrayW(g_pdh_temp_ctr, PDH_FMT_DOUBLE, &buf_sz, &item_cnt, items) == ERROR_SUCCESS) {
-        for (DWORD i = 0; i < item_cnt; i++) {
+        for (DWORD i = 0; i < item_cnt && scnt < 64; i++) {
             if (items[i].FmtValue.CStatus == ERROR_SUCCESS) {
                 double c = items[i].FmtValue.doubleValue - 273.15;
                 if (c >= 15.0 && c <= 115.0) {
-                    if (!found || c > max_c) {
-                        max_c = c;
+                    const wchar_t *nm = items[i].szName ? items[i].szName : L"";
+                    if (g_cfg.temp_sensor[0] && ci_contains_wide(nm, g_cfg.temp_sensor)) {
+                        best_c = c;
+                        wcsncpy(best_name, nm, 63);
+                        found = TRUE;
+                        break;
+                    }
+                    samples[scnt].c = c;
+                    wcsncpy(samples[scnt].name, nm, 63);
+                    samples[scnt].name[63] = L'\0';
+                    samples[scnt].primary = is_primary_cpu_thermal_zone(nm);
+                    scnt++;
+                }
+            }
+        }
+    }
+    free(items);
+
+    if (!found && scnt > 0) {
+        /* Compute median across all valid zones to reject single peripheral/PMIC outliers (e.g. tz37 at 90C) */
+        double sorted[64];
+        for (int i = 0; i < scnt; i++) sorted[i] = samples[i].c;
+        for (int i = 1; i < scnt; i++) {
+            double k = sorted[i];
+            int j = i - 1;
+            while (j >= 0 && sorted[j] > k) { sorted[j + 1] = sorted[j]; j--; }
+            sorted[j + 1] = k;
+        }
+        double median_c = sorted[scnt / 2];
+        double outlier_cap = (scnt >= 4) ? (median_c + 20.0) : 115.0;
+
+        /* Prefer primary CPU thermal zones (tz0..tz6, tz99, thm0, cpu) if any are present */
+        BOOL has_primary = FALSE;
+        for (int i = 0; i < scnt; i++) {
+            if (samples[i].primary && samples[i].c <= outlier_cap) {
+                if (!has_primary || samples[i].c > best_c) {
+                    best_c = samples[i].c;
+                    wcsncpy(best_name, samples[i].name, 63);
+                    has_primary = TRUE;
+                }
+            }
+        }
+        if (has_primary) {
+            found = TRUE;
+        } else {
+            for (int i = 0; i < scnt; i++) {
+                if (samples[i].c <= outlier_cap) {
+                    if (!found || samples[i].c > best_c) {
+                        best_c = samples[i].c;
+                        wcsncpy(best_name, samples[i].name, 63);
                         found = TRUE;
                     }
                 }
             }
         }
     }
-    free(items);
-    if (found) *out_c = max_c;
+
+    if (found) {
+        *out_c = best_c;
+        if (out_src && src_cap > 0) {
+            wcsncpy(out_src, best_name, src_cap - 1);
+            out_src[src_cap - 1] = L'\0';
+        }
+    }
     return found;
 }
 
@@ -877,9 +968,11 @@ static void refresh_sys_metrics(void) {
     }
     if (!g_metrics.has_cpu_temp) {
         double tc = 0.0;
-        if (read_thermal_zone_temp_c(&tc)) {
+        wchar_t tsrc[64] = {0};
+        if (read_thermal_zone_temp_c(&tc, tsrc, 64)) {
             g_metrics.has_cpu_temp = TRUE;
             g_metrics.cpu_temp_c = tc;
+            wcsncpy(g_metrics.temp_source, tsrc, 63);
         }
     }
 
@@ -2736,12 +2829,23 @@ static void update_all_clocks(BOOL force_layout) {
         if (g_metrics.has_cpu_temp || g_metrics.has_fan) {
             size_t cur_len = wcslen(ci->tip_text);
             if (g_metrics.has_cpu_temp && g_metrics.has_fan) {
-                swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                    L"\nTeplota: %.0f \x00B0" L"C | Ventilátor: %.0f RPM",
-                    g_metrics.cpu_temp_c, g_metrics.fan_rpm);
+                if (g_metrics.temp_source[0]) {
+                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
+                        L"\nTeplota: %.0f \x00B0" L"C (%s) | Ventilátor: %.0f RPM",
+                        g_metrics.cpu_temp_c, g_metrics.temp_source, g_metrics.fan_rpm);
+                } else {
+                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
+                        L"\nTeplota: %.0f \x00B0" L"C | Ventilátor: %.0f RPM",
+                        g_metrics.cpu_temp_c, g_metrics.fan_rpm);
+                }
             } else if (g_metrics.has_cpu_temp) {
-                swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                    L"\nTeplota: %.0f \x00B0" L"C", g_metrics.cpu_temp_c);
+                if (g_metrics.temp_source[0]) {
+                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
+                        L"\nTeplota: %.0f \x00B0" L"C (%s)", g_metrics.cpu_temp_c, g_metrics.temp_source);
+                } else {
+                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
+                        L"\nTeplota: %.0f \x00B0" L"C", g_metrics.cpu_temp_c);
+                }
             } else {
                 swprintf(ci->tip_text + cur_len, 512 - cur_len,
                     L"\nVentilátor: %.0f RPM", g_metrics.fan_rpm);

@@ -59,6 +59,7 @@ Just download the matching `.exe` into any folder and run it — no installer or
 | `metrics_line1` | `{ram_used}/{ram_total}G` | First line of the metrics widget |
 | `metrics_line2` | `{power}` | Second line of the metrics widget |
 | `hwinfo_sensor` | *(empty)* | Preferred HWiNFO power sensor label (e.g. `System`; empty = auto-select) |
+| `temp_sensor` | *(empty)* | Optional temperature sensor/zone filter (e.g. `tz99`, `tz0`, or HWiNFO label; empty = auto CPU zone) |
 | `check_updates` | `1` | Check GitHub Releases automatically on startup (`1` / `0`) |
 
 ### Date & Time Format Tokens (`line1`, `line2`)
