@@ -192,9 +192,7 @@ typedef struct {
 
 typedef struct {
     HWND     hwnd;
-    HWND     hwnd_tip;
     HWND     hwnd_metrics;
-    HWND     hwnd_metrics_tip;
     HWND     tray_hwnd;
     HMONITOR hmon;
     BOOL     is_primary;
@@ -225,7 +223,6 @@ typedef struct {
     wchar_t  cur_l2[128];
     wchar_t  cur_m1[256];
     wchar_t  cur_m2[256];
-    wchar_t  tip_text[512];
 } ClockInstance;
 
 /* HWiNFO Shared Memory v2 binary structures */
@@ -2921,9 +2918,7 @@ static LRESULT CALLBACK clock_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void destroy_all_clocks(void) {
     for (int i = 0; i < g_clock_count; i++) {
-        if (g_clocks[i].hwnd_tip) DestroyWindow(g_clocks[i].hwnd_tip);
         if (g_clocks[i].hwnd) DestroyWindow(g_clocks[i].hwnd);
-        if (g_clocks[i].hwnd_metrics_tip) DestroyWindow(g_clocks[i].hwnd_metrics_tip);
         if (g_clocks[i].hwnd_metrics) DestroyWindow(g_clocks[i].hwnd_metrics);
         if (g_clocks[i].hfont) DeleteObject(g_clocks[i].hfont);
         if (g_clocks[i].hfont_metrics) DeleteObject(g_clocks[i].hfont_metrics);
@@ -2954,23 +2949,6 @@ static void add_clock_for_taskbar(HWND tray_hwnd, BOOL is_primary) {
         tray_hwnd, NULL, g_hinst, NULL);
     if (!ci->hwnd) return;
 
-    /* Native tooltip attached to overlay */
-    ci->hwnd_tip = CreateWindowExW(
-        WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
-        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-        ci->hwnd, NULL, g_hinst, NULL);
-    if (ci->hwnd_tip) {
-        SendMessageW(ci->hwnd_tip, TTM_SETMAXTIPWIDTH, 0, 420);
-        TTTOOLINFOW ti = {0};
-        ti.cbSize = sizeof(ti);
-        ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
-        ti.hwnd = ci->hwnd;
-        ti.uId = (UINT_PTR)ci->hwnd;
-        ti.lpszText = ci->tip_text;
-        SendMessageW(ci->hwnd_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-    }
-
     if (is_primary) {
         ci->metrics_hidden = TRUE;
         ci->hwnd_metrics = CreateWindowExW(
@@ -2980,23 +2958,6 @@ static void add_clock_for_taskbar(HWND tray_hwnd, BOOL is_primary) {
             WS_POPUP,
             0, 0, 80, 40,
             tray_hwnd, NULL, g_hinst, NULL);
-        if (ci->hwnd_metrics) {
-            ci->hwnd_metrics_tip = CreateWindowExW(
-                WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
-                WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-                ci->hwnd_metrics, NULL, g_hinst, NULL);
-            if (ci->hwnd_metrics_tip) {
-                SendMessageW(ci->hwnd_metrics_tip, TTM_SETMAXTIPWIDTH, 0, 420);
-                TTTOOLINFOW ti = {0};
-                ti.cbSize = sizeof(ti);
-                ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
-                ti.hwnd = ci->hwnd_metrics;
-                ti.uId = (UINT_PTR)ci->hwnd_metrics;
-                ti.lpszText = ci->tip_text;
-                SendMessageW(ci->hwnd_metrics_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-            }
-        }
     }
 
     recreate_clock_fonts(ci);
@@ -3044,20 +3005,6 @@ static void update_all_clocks(BOOL force_layout) {
         m2[0] = L'\0';
     }
 
-    /* Full tooltip string */
-    wchar_t full_date[128];
-    format_line(L"%A, %#d. %B %Y  (týždeň %V)", &st, full_date, 128);
-    wchar_t pwr_line[128];
-    if (g_metrics.has_power) {
-        swprintf(pwr_line, 128, L"Spotreba: %.1f W (%s)", g_metrics.power_w, g_metrics.power_source);
-    } else {
-        swprintf(pwr_line, 128, L"Spotreba: %s", g_metrics.power_source);
-    }
-    wchar_t bat_part[48] = {0};
-    if (g_metrics.bat_pct >= 0) {
-        swprintf(bat_part, 48, L" | Batéria: %d%%", g_metrics.bat_pct);
-    }
-
     ULONGLONG now = GetTickCount64();
     BOOL resample_bg = force_layout || !g_last_bg_sample || (now - g_last_bg_sample) >= 5000;
     if (resample_bg) g_last_bg_sample = now;
@@ -3078,64 +3025,6 @@ static void update_all_clocks(BOOL force_layout) {
         wcsncpy(ci->cur_l2, l2, 127);
         wcsncpy(ci->cur_m1, m1, 255); ci->cur_m1[255] = L'\0';
         wcsncpy(ci->cur_m2, m2, 255); ci->cur_m2[255] = L'\0';
-
-        swprintf(ci->tip_text, 512,
-            L"%s\nRAM: %.1f / %.1f GB (voľné %.1f GB, %lu%%)\n%s%s",
-            full_date,
-            g_metrics.ram_used_gb, g_metrics.ram_total_gb, g_metrics.ram_free_gb, g_metrics.ram_pct,
-            pwr_line, bat_part);
-        if (g_metrics.has_cpu_temp || g_metrics.has_fan) {
-            size_t cur_len = wcslen(ci->tip_text);
-            if (g_metrics.has_cpu_temp && g_metrics.has_fan) {
-                if (g_metrics.temp_source[0]) {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C (%s) | Ventilátor: %.0f RPM",
-                        g_metrics.cpu_temp_c, g_metrics.temp_source, g_metrics.fan_rpm);
-                } else {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C | Ventilátor: %.0f RPM",
-                        g_metrics.cpu_temp_c, g_metrics.fan_rpm);
-                }
-            } else if (g_metrics.has_cpu_temp) {
-                if (g_metrics.temp_source[0]) {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C (%s)", g_metrics.cpu_temp_c, g_metrics.temp_source);
-                } else {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C", g_metrics.cpu_temp_c);
-                }
-            } else {
-                swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                    L"\nVentilátor: %.0f RPM", g_metrics.fan_rpm);
-            }
-        }
-        for (int hi = 0; hi < g_metrics.hw_count; hi++) {
-            const HwEntry *he = &g_metrics.hw_entries[hi];
-            if (g_metrics.power_from_hwinfo && g_cfg.hwinfo_sensor[0] &&
-                _wcsicmp(he->label, g_cfg.hwinfo_sensor) == 0) {
-                continue;
-            }
-            size_t cur_len = wcslen(ci->tip_text);
-            if (cur_len + 80 < 512) {
-                swprintf(ci->tip_text + cur_len, 512 - cur_len, L"\n%s: %s", he->label, he->value);
-            }
-        }
-        if (ci->hwnd_tip) {
-            TTTOOLINFOW ti = {0};
-            ti.cbSize = sizeof(ti);
-            ti.hwnd = ci->hwnd;
-            ti.uId = (UINT_PTR)ci->hwnd;
-            ti.lpszText = ci->tip_text;
-            SendMessageW(ci->hwnd_tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
-        }
-        if (ci->hwnd_metrics_tip && ci->hwnd_metrics) {
-            TTTOOLINFOW ti = {0};
-            ti.cbSize = sizeof(ti);
-            ti.hwnd = ci->hwnd_metrics;
-            ti.uId = (UINT_PTR)ci->hwnd_metrics;
-            ti.lpszText = ci->tip_text;
-            SendMessageW(ci->hwnd_metrics_tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
-        }
 
         BOOL should_hide = !is_taskbar_visible_on_monitor(ci->tray_hwnd, ci->hmon) ||
                            is_fullscreen_on_monitor(ci->hmon);
