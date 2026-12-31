@@ -1527,10 +1527,10 @@ static COLORREF resolve_threshold_color(double val, double warn, double crit,
                                         COLORREF def_fg, BOOL light_bg, BOOL *out_bold) {
     if (val >= crit) {
         if (out_bold) *out_bold = TRUE;
-        return light_bg ? RGB(196, 43, 28) : RGB(255, 107, 107);
+        return light_bg ? RGB(216, 16, 32) : RGB(255, 78, 78);
     }
     if (val >= warn) {
-        return light_bg ? RGB(202, 80, 16) : RGB(255, 179, 71);
+        return light_bg ? RGB(178, 106, 0) : RGB(255, 196, 46);
     }
     return def_fg;
 }
@@ -1570,8 +1570,8 @@ static BOOL parse_rich_tag(const wchar_t *tag, size_t len, BOOL light_bg, COLORR
         }
         return FALSE;
     }
-    if (_wcsicmp(t, L"red") == 0)    { *out_color = light_bg ? RGB(196, 43, 28)  : RGB(255, 107, 107); *is_color_open = TRUE; return TRUE; }
-    if (_wcsicmp(t, L"orange") == 0) { *out_color = light_bg ? RGB(202, 80, 16)  : RGB(255, 179, 71);  *is_color_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"red") == 0)    { *out_color = light_bg ? RGB(216, 16, 32)  : RGB(255, 78, 78);   *is_color_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"orange") == 0) { *out_color = light_bg ? RGB(178, 106, 0)  : RGB(255, 196, 46);  *is_color_open = TRUE; return TRUE; }
     if (_wcsicmp(t, L"yellow") == 0) { *out_color = light_bg ? RGB(157, 93, 0)   : RGB(255, 217, 61);  *is_color_open = TRUE; return TRUE; }
     if (_wcsicmp(t, L"green") == 0)  { *out_color = light_bg ? RGB(16, 124, 16)  : RGB(108, 203, 95);  *is_color_open = TRUE; return TRUE; }
     if (_wcsicmp(t, L"blue") == 0)   { *out_color = light_bg ? RGB(0, 103, 192)  : RGB(96, 205, 255);  *is_color_open = TRUE; return TRUE; }
