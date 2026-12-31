@@ -1117,7 +1117,7 @@ static size_t match_unit_suffix(const wchar_t *s) {
     size_t sp = (s[0] == L' ') ? 1 : 0;
     const wchar_t *u = s + sp;
     static const wchar_t *const units[] = {
-        L"GiB", L"RPM", L"GB", L"MB", L"\x00B0" L"C", L"\x00B0", L"G", L"W", L"k", L"%"
+        L"GiB", L"RPM", L"GB", L"MB", (L"\x00B0" L"C"), L"\x00B0", L"G", L"W", L"k", L"%"
     };
     for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
         size_t ulen = wcslen(units[i]);
