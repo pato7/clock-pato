@@ -104,6 +104,10 @@
 #define IDC_BTN_HELP     3022
 #define IDC_BTN_DOCS     3023
 #define IDC_CHK_AUTOCOLOR 3024
+#define IDC_ED_PWARN     3025
+#define IDC_ED_PCRIT     3026
+#define IDC_ED_RWARN     3027
+#define IDC_ED_RCRIT     3028
 
 typedef enum {
     MON_ALL       = 0,
@@ -269,6 +273,24 @@ static ClockInstance  g_clocks[MAX_CLOCKS];
 static int            g_clock_count = 0;
 static ULONGLONG      g_last_bg_sample = 0;
 static ULONGLONG      g_last_metrics_ms = 0;
+static wchar_t        g_dec_sep[8] = L".";
+
+static void refresh_decimal_sep(void) {
+    wchar_t sep[8] = {0};
+    if (GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, sep, 8) > 0 && sep[0]) {
+        wcsncpy(g_dec_sep, sep, 7);
+        g_dec_sep[7] = L'\0';
+    } else {
+        wcscpy(g_dec_sep, L".");
+    }
+}
+
+static void apply_locale_decimal(wchar_t *s) {
+    if (!s || !g_dec_sep[0] || g_dec_sep[0] == L'.') return;
+    for (wchar_t *p = s; *p; p++) {
+        if (*p == L'.') *p = g_dec_sep[0];
+    }
+}
 
 /* Forward declarations */
 static void rebuild_clocks(void);
@@ -474,6 +496,14 @@ static void save_config(void) {
         WritePrivateProfileStringW(L"General", L"temp_sensor", g_cfg.temp_sensor, g_ini_path);
     }
     WritePrivateProfileStringW(L"General", L"auto_color_metrics", g_cfg.auto_color_metrics ? L"1" : L"0", g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.power_warn);
+    WritePrivateProfileStringW(L"General", L"power_warn", buf, g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.power_crit);
+    WritePrivateProfileStringW(L"General", L"power_crit", buf, g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.ram_warn);
+    WritePrivateProfileStringW(L"General", L"ram_warn", buf, g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.ram_crit);
+    WritePrivateProfileStringW(L"General", L"ram_crit", buf, g_ini_path);
     WritePrivateProfileStringW(L"General", L"check_updates", g_cfg.check_updates ? L"1" : L"0", g_ini_path);
     if (g_cfg.github_token[0]) {
         WritePrivateProfileStringW(L"General", L"github_token", g_cfg.github_token, g_ini_path);
@@ -816,10 +846,12 @@ static BOOL lookup_hwinfo_gadget_entry(const wchar_t *query, wchar_t *out, size_
     if (best->has_raw) {
         if (wcsstr(best->value, L"mW") != NULL) {
             swprintf(out, cap, L"%.1f W", best->raw / 1000.0);
+            apply_locale_decimal(out);
             return TRUE;
         }
         if (wcsstr(best->value, L" W") != NULL) {
             swprintf(out, cap, L"%.1f W", best->raw);
+            apply_locale_decimal(out);
             return TRUE;
         }
         if (wcsstr(best->value, L"\x00B0" L"C") != NULL) {
@@ -1177,8 +1209,10 @@ static void format_line_ex(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *ou
                 BOOL matched = TRUE;
                 if (wcscmp(key, L"ram_used") == 0) {
                     swprintf(tmp, 64, L"%.1f", g_metrics.ram_used_gb);
+                    apply_locale_decimal(tmp);
                 } else if (wcscmp(key, L"ram_free") == 0) {
                     swprintf(tmp, 64, L"%.1f", g_metrics.ram_free_gb);
+                    apply_locale_decimal(tmp);
                 } else if (wcscmp(key, L"ram_total") == 0) {
                     swprintf(tmp, 64, L"%.0f", g_metrics.ram_total_gb);
                 } else if (wcscmp(key, L"ram_pct") == 0) {
@@ -1186,14 +1220,17 @@ static void format_line_ex(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *ou
                 } else if (wcscmp(key, L"power") == 0) {
                     if (g_metrics.has_power) {
                         swprintf(tmp, 64, L"%.1f W", g_metrics.power_w);
+                        apply_locale_decimal(tmp);
                     } else if (g_metrics.bat_pct >= 0) {
                         swprintf(tmp, 64, g_metrics.ac_online ? L"AC %d%%" : L"%d%%", g_metrics.bat_pct);
                     } else {
                         wcsncpy(tmp, L"-- W", 63);
                     }
                 } else if (wcscmp(key, L"w") == 0 || wcscmp(key, L"power_val") == 0) {
-                    if (g_metrics.has_power) swprintf(tmp, 64, L"%.1f", g_metrics.power_w);
-                    else wcsncpy(tmp, L"--", 63);
+                    if (g_metrics.has_power) {
+                        swprintf(tmp, 64, L"%.1f", g_metrics.power_w);
+                        apply_locale_decimal(tmp);
+                    } else wcsncpy(tmp, L"--", 63);
                 } else if (wcscmp(key, L"bat_pct") == 0) {
                     if (g_metrics.bat_pct >= 0) swprintf(tmp, 64, L"%d%%", g_metrics.bat_pct);
                     else wcsncpy(tmp, L"--%", 63);
@@ -1215,8 +1252,10 @@ static void format_line_ex(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *ou
                     if (g_metrics.has_fan) swprintf(tmp, 64, L"%.0f", g_metrics.fan_rpm);
                     else wcsncpy(tmp, L"--", 63);
                 } else if (wcscmp(key, L"rpm_k") == 0) {
-                    if (g_metrics.has_fan) swprintf(tmp, 64, L"%.1f", g_metrics.fan_rpm / 1000.0);
-                    else wcsncpy(tmp, L"--", 63);
+                    if (g_metrics.has_fan) {
+                        swprintf(tmp, 64, L"%.1f", g_metrics.fan_rpm / 1000.0);
+                        apply_locale_decimal(tmp);
+                    } else wcsncpy(tmp, L"--", 63);
                 } else if (wcsncmp(key, L"hw:", 3) == 0 && key[3]) {
                     if (!lookup_hwinfo_gadget_entry(key + 3, tmp, 64)) {
                         wcsncpy(tmp, L"--", 63);
@@ -1235,6 +1274,7 @@ static void format_line_ex(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *ou
                         if (wcsstr(best->value, L"mW") != NULL) swprintf(tmp, 64, L"%.1f", best->raw / 1000.0);
                         else if (wcsstr(best->value, L" W") != NULL) swprintf(tmp, 64, L"%.1f", best->raw);
                         else swprintf(tmp, 64, L"%.0f", best->raw);
+                        apply_locale_decimal(tmp);
                     } else {
                         wcsncpy(tmp, L"--", 63);
                     }
@@ -3215,6 +3255,10 @@ static void update_metrics_controls_enabled(HWND dlg) {
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE1), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE2), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_HWINFO), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_PWARN), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_PCRIT), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_RWARN), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_RCRIT), en);
 }
 
 static void read_settings_from_ui(HWND dlg) {
@@ -3249,6 +3293,15 @@ static void read_settings_from_ui(HWND dlg) {
     GetDlgItemTextW(dlg, IDC_ED_MLINE1, g_cfg.metrics_line1, 128);
     GetDlgItemTextW(dlg, IDC_ED_MLINE2, g_cfg.metrics_line2, 128);
     GetDlgItemTextW(dlg, IDC_ED_HWINFO, g_cfg.hwinfo_sensor, 128);
+
+    int pw = (int)GetDlgItemInt(dlg, IDC_ED_PWARN, &ok, TRUE);
+    if (ok && pw > 0) g_cfg.power_warn = pw;
+    int pc = (int)GetDlgItemInt(dlg, IDC_ED_PCRIT, &ok, TRUE);
+    if (ok && pc > 0) g_cfg.power_crit = pc;
+    int rw = (int)GetDlgItemInt(dlg, IDC_ED_RWARN, &ok, TRUE);
+    if (ok && rw > 0 && rw <= 100) g_cfg.ram_warn = rw;
+    int rc = (int)GetDlgItemInt(dlg, IDC_ED_RCRIT, &ok, TRUE);
+    if (ok && rc > 0 && rc <= 100) g_cfg.ram_crit = rc;
 
     BOOL autostart = get_chk_state(dlg, IDC_CHK_AUTOST);
     set_autostart_enabled(autostart);
@@ -3383,8 +3436,10 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
     SetTextColor(mem, g_sui.c_muted);
     wchar_t tel1[128], tel2[128];
     swprintf(tel1, 128, L"RAM: %.1f / %.0f GB (%lu%%)", g_metrics.ram_used_gb, g_metrics.ram_total_gb, g_metrics.ram_pct);
+    apply_locale_decimal(tel1);
     if (g_metrics.has_power) {
         swprintf(tel2, 128, L"Spotreba: %.1f W (%s)", g_metrics.power_w, g_metrics.power_source);
+        apply_locale_decimal(tel2);
     } else {
         swprintf(tel2, 128, L"Spotreba: %s", g_metrics.power_source);
     }
@@ -3704,6 +3759,20 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             ADD_EDIT(IDC_ED_HWINFO, g_cfg.hwinfo_sensor, col2_x, y, col2_w);
             y += rh;
 
+            ADD_LBL(L"Prahy výkon W (warn/crit):", y);
+            swprintf(num, 32, L"%d", g_cfg.power_warn);
+            ADD_EDIT(IDC_ED_PWARN, num, col2_x, y, dpi_scale(64, dpi));
+            swprintf(num, 32, L"%d", g_cfg.power_crit);
+            ADD_EDIT(IDC_ED_PCRIT, num, col2_x + dpi_scale(74, dpi), y, dpi_scale(64, dpi));
+            y += rh;
+
+            ADD_LBL(L"Prahy RAM % (warn/crit):", y);
+            swprintf(num, 32, L"%d", g_cfg.ram_warn);
+            ADD_EDIT(IDC_ED_RWARN, num, col2_x, y, dpi_scale(64, dpi));
+            swprintf(num, 32, L"%d", g_cfg.ram_crit);
+            ADD_EDIT(IDC_ED_RCRIT, num, col2_x + dpi_scale(74, dpi), y, dpi_scale(64, dpi));
+            y += rh;
+
             HWND hst = CreateWindowW(L"STATIC",
                 L"Bez jednotiek: {ram_used} {w} {temp} {rpm} {rpm_k} {hw_val:X} | S jedn.: {power} {cpu_temp} {fan}",
                 WS_CHILD|WS_VISIBLE, in_l, y, in_r - in_l, dpi_scale(30, dpi),
@@ -3818,7 +3887,15 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 return 0;
             }
             if (code == EN_CHANGE && (id == IDC_ED_LINE1 || id == IDC_ED_LINE2 ||
-                                      id == IDC_ED_MLINE1 || id == IDC_ED_MLINE2)) {
+                                      id == IDC_ED_MLINE1 || id == IDC_ED_MLINE2 ||
+                                      id == IDC_ED_PWARN || id == IDC_ED_PCRIT ||
+                                      id == IDC_ED_RWARN || id == IDC_ED_RCRIT)) {
+                BOOL ok = FALSE;
+                int v;
+                if (id == IDC_ED_PWARN) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0) g_cfg.power_warn = v; }
+                else if (id == IDC_ED_PCRIT) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0) g_cfg.power_crit = v; }
+                else if (id == IDC_ED_RWARN) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0 && v <= 100) g_cfg.ram_warn = v; }
+                else if (id == IDC_ED_RCRIT) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0 && v <= 100) g_cfg.ram_crit = v; }
                 InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
                 return 0;
             }
@@ -3940,6 +4017,7 @@ static LRESULT CALLBACK host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED:
         case WM_DISPLAYCHANGE:
+            refresh_decimal_sep();
             g_light_theme = is_light_taskbar_theme();
             g_last_bg_sample = 0;
             rebuild_clocks();
@@ -4063,6 +4141,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, LPWSTR cmdline, int show) 
     InitCommonControlsEx(&icc);
 
     init_ini_path();
+    refresh_decimal_sep();
     load_config();
 
     g_app_icon = LoadIconW(hinst, MAKEINTRESOURCEW(IDI_APPICON));

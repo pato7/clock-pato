@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Bold text via `<b>...</b>`.
   - Named colors (`<red>`, `<orange>`, `<yellow>`, `<green>`, `<blue>`, `<gray>`, automatically tuned for Light & Dark taskbars) and arbitrary hex colors (`<#RRGGBB>...</#>`).
   - Dynamic threshold color tags: `<auto_temp>` (`<at>`), `<auto_w>` (`<aw>`), `<auto_ram>` (`<ar>`), `<auto_rpm>` (`<af>`), shifting from default → orange (warn) → red+bold (critical).
-- Added **Dynamické farby pri vysokej teplote / spotrebe / RAM** (`auto_color_metrics=1`) toggle in Settings to automatically apply threshold coloring to `{temp}`/`{cpu_temp}`, `{w}`/`{power}`, `{ram_used}`/`{ram_pct}`, and `{rpm}`/`{fan}` without manual tags, with customizable thresholds in `clock-pato.ini` (`temp_warn`/`temp_crit`, `power_warn`/`power_crit`, `ram_warn`/`ram_crit`, `rpm_warn`/`rpm_crit`).
+- Added **Dynamické farby pri vysokej teplote / spotrebe / RAM** (`auto_color_metrics=1`) toggle plus inline **Prahy výkon W (warn/crit)** and **Prahy RAM % (warn/crit)** fields directly in Settings (with live preview updates) and full threshold customization in `clock-pato.ini`.
+- Metric decimal numbers (`{power}`, `{w}`, `{ram_used}`, `{ram_free}`, `{rpm_k}`, `{hw:...}`) now automatically follow the Windows user locale decimal separator (`LOCALE_SDECIMAL`, e.g. `,` on Slovak/Czech/German locales, `.` on US English).
 
 ### Removed
 - Removed intrusive hover tooltips on the clock and metrics taskbar overlays so hovering over them never obstructs menus or clicks.
