@@ -1112,6 +1112,25 @@ static void append_str(wchar_t *dst, size_t cap, size_t *pos, const wchar_t *src
     dst[*pos] = L'\0';
 }
 
+static size_t match_unit_suffix(const wchar_t *s) {
+    if (!s || !s[0]) return 0;
+    size_t sp = (s[0] == L' ') ? 1 : 0;
+    const wchar_t *u = s + sp;
+    static const wchar_t *const units[] = {
+        L"GiB", L"RPM", L"GB", L"MB", L"\x00B0" L"C", L"\x00B0", L"G", L"W", L"k", L"%"
+    };
+    for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
+        size_t ulen = wcslen(units[i]);
+        if (_wcsnicmp(u, units[i], ulen) == 0) {
+            wchar_t next = u[ulen];
+            if (!iswalpha(next) && !iswdigit(next)) {
+                return sp + ulen;
+            }
+        }
+    }
+    return 0;
+}
+
 static void format_line_ex(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, size_t cap, BOOL auto_color) {
     size_t pos = 0;
     out[0] = L'\0';
@@ -1295,8 +1314,15 @@ static void format_line_ex(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *ou
                         }
                     }
                     if (auto_tag) {
-                        wchar_t wrapped[96];
-                        swprintf(wrapped, 96, L"<%s>%s</%s>", auto_tag, tmp, auto_tag);
+                        size_t ulen = match_unit_suffix(end + 1);
+                        wchar_t unit_buf[16] = {0};
+                        if (ulen > 0 && ulen < 16) {
+                            wcsncpy(unit_buf, end + 1, ulen);
+                            unit_buf[ulen] = L'\0';
+                            end += ulen;
+                        }
+                        wchar_t wrapped[112];
+                        swprintf(wrapped, 112, L"<%s>%s%s</%s>", auto_tag, tmp, unit_buf, auto_tag);
                         append_str(out, cap, &pos, wrapped);
                     } else {
                         append_str(out, cap, &pos, tmp);
