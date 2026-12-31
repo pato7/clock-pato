@@ -103,6 +103,11 @@
 #define IDC_CB_MPOS      3021
 #define IDC_BTN_HELP     3022
 #define IDC_BTN_DOCS     3023
+#define IDC_CHK_AUTOCOLOR 3024
+#define IDC_ED_PWARN     3025
+#define IDC_ED_PCRIT     3026
+#define IDC_ED_RWARN     3027
+#define IDC_ED_RCRIT     3028
 
 typedef enum {
     MON_ALL       = 0,
@@ -143,6 +148,15 @@ typedef struct {
     wchar_t       metrics_line2[128];
     wchar_t       hwinfo_sensor[128];
     wchar_t       temp_sensor[64];
+    BOOL          auto_color_metrics;
+    int           temp_warn;
+    int           temp_crit;
+    int           power_warn;
+    int           power_crit;
+    int           ram_warn;
+    int           ram_crit;
+    int           rpm_warn;
+    int           rpm_crit;
     BOOL          check_updates;
     wchar_t       github_token[128];
 } Config;
@@ -182,9 +196,7 @@ typedef struct {
 
 typedef struct {
     HWND     hwnd;
-    HWND     hwnd_tip;
     HWND     hwnd_metrics;
-    HWND     hwnd_metrics_tip;
     HWND     tray_hwnd;
     HMONITOR hmon;
     BOOL     is_primary;
@@ -210,11 +222,11 @@ typedef struct {
     BOOL     metrics_hidden;
     HFONT    hfont;
     HFONT    hfont_metrics;
+    HFONT    hfont_metrics_bold;
     wchar_t  cur_l1[128];
     wchar_t  cur_l2[128];
-    wchar_t  cur_m1[128];
-    wchar_t  cur_m2[128];
-    wchar_t  tip_text[512];
+    wchar_t  cur_m1[256];
+    wchar_t  cur_m2[256];
 } ClockInstance;
 
 /* HWiNFO Shared Memory v2 binary structures */
@@ -261,6 +273,24 @@ static ClockInstance  g_clocks[MAX_CLOCKS];
 static int            g_clock_count = 0;
 static ULONGLONG      g_last_bg_sample = 0;
 static ULONGLONG      g_last_metrics_ms = 0;
+static wchar_t        g_dec_sep[8] = L".";
+
+static void refresh_decimal_sep(void) {
+    wchar_t sep[8] = {0};
+    if (GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, sep, 8) > 0 && sep[0]) {
+        wcsncpy(g_dec_sep, sep, 7);
+        g_dec_sep[7] = L'\0';
+    } else {
+        wcscpy(g_dec_sep, L".");
+    }
+}
+
+static void apply_locale_decimal(wchar_t *s) {
+    if (!s || !g_dec_sep[0] || g_dec_sep[0] == L'.') return;
+    for (wchar_t *p = s; *p; p++) {
+        if (*p == L'.') *p = g_dec_sep[0];
+    }
+}
 
 /* Forward declarations */
 static void rebuild_clocks(void);
@@ -405,6 +435,15 @@ static void set_default_config(Config *c) {
     wcsncpy(c->metrics_line2, L"{power}", 127);
     c->hwinfo_sensor[0] = L'\0';
     c->temp_sensor[0] = L'\0';
+    c->auto_color_metrics = FALSE;
+    c->temp_warn = 65;
+    c->temp_crit = 80;
+    c->power_warn = 25;
+    c->power_crit = 40;
+    c->ram_warn = 75;
+    c->ram_crit = 90;
+    c->rpm_warn = 2800;
+    c->rpm_crit = 4000;
     c->check_updates = TRUE;
     c->github_token[0] = L'\0';
 }
@@ -456,6 +495,15 @@ static void save_config(void) {
     if (g_cfg.temp_sensor[0]) {
         WritePrivateProfileStringW(L"General", L"temp_sensor", g_cfg.temp_sensor, g_ini_path);
     }
+    WritePrivateProfileStringW(L"General", L"auto_color_metrics", g_cfg.auto_color_metrics ? L"1" : L"0", g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.power_warn);
+    WritePrivateProfileStringW(L"General", L"power_warn", buf, g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.power_crit);
+    WritePrivateProfileStringW(L"General", L"power_crit", buf, g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.ram_warn);
+    WritePrivateProfileStringW(L"General", L"ram_warn", buf, g_ini_path);
+    swprintf(buf, 64, L"%d", g_cfg.ram_crit);
+    WritePrivateProfileStringW(L"General", L"ram_crit", buf, g_ini_path);
     WritePrivateProfileStringW(L"General", L"check_updates", g_cfg.check_updates ? L"1" : L"0", g_ini_path);
     if (g_cfg.github_token[0]) {
         WritePrivateProfileStringW(L"General", L"github_token", g_cfg.github_token, g_ini_path);
@@ -506,6 +554,15 @@ static void load_config(void) {
     GetPrivateProfileStringW(L"General", L"metrics_line2", g_cfg.metrics_line2, g_cfg.metrics_line2, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"hwinfo_sensor", L"", g_cfg.hwinfo_sensor, 128, g_ini_path);
     GetPrivateProfileStringW(L"General", L"temp_sensor", L"", g_cfg.temp_sensor, 64, g_ini_path);
+    g_cfg.auto_color_metrics = GetPrivateProfileIntW(L"General", L"auto_color_metrics", 0, g_ini_path) != 0;
+    g_cfg.temp_warn  = (int)GetPrivateProfileIntW(L"General", L"temp_warn",  g_cfg.temp_warn,  g_ini_path);
+    g_cfg.temp_crit  = (int)GetPrivateProfileIntW(L"General", L"temp_crit",  g_cfg.temp_crit,  g_ini_path);
+    g_cfg.power_warn = (int)GetPrivateProfileIntW(L"General", L"power_warn", g_cfg.power_warn, g_ini_path);
+    g_cfg.power_crit = (int)GetPrivateProfileIntW(L"General", L"power_crit", g_cfg.power_crit, g_ini_path);
+    g_cfg.ram_warn   = (int)GetPrivateProfileIntW(L"General", L"ram_warn",   g_cfg.ram_warn,   g_ini_path);
+    g_cfg.ram_crit   = (int)GetPrivateProfileIntW(L"General", L"ram_crit",   g_cfg.ram_crit,   g_ini_path);
+    g_cfg.rpm_warn   = (int)GetPrivateProfileIntW(L"General", L"rpm_warn",   g_cfg.rpm_warn,   g_ini_path);
+    g_cfg.rpm_crit   = (int)GetPrivateProfileIntW(L"General", L"rpm_crit",   g_cfg.rpm_crit,   g_ini_path);
     g_cfg.check_updates = GetPrivateProfileIntW(L"General", L"check_updates", 1, g_ini_path) != 0;
     GetPrivateProfileStringW(L"General", L"github_token", L"", g_cfg.github_token, 128, g_ini_path);
 }
@@ -789,10 +846,12 @@ static BOOL lookup_hwinfo_gadget_entry(const wchar_t *query, wchar_t *out, size_
     if (best->has_raw) {
         if (wcsstr(best->value, L"mW") != NULL) {
             swprintf(out, cap, L"%.1f W", best->raw / 1000.0);
+            apply_locale_decimal(out);
             return TRUE;
         }
         if (wcsstr(best->value, L" W") != NULL) {
             swprintf(out, cap, L"%.1f W", best->raw);
+            apply_locale_decimal(out);
             return TRUE;
         }
         if (wcsstr(best->value, L"\x00B0" L"C") != NULL) {
@@ -1053,7 +1112,26 @@ static void append_str(wchar_t *dst, size_t cap, size_t *pos, const wchar_t *src
     dst[*pos] = L'\0';
 }
 
-static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, size_t cap) {
+static size_t match_unit_suffix(const wchar_t *s) {
+    if (!s || !s[0]) return 0;
+    size_t sp = (s[0] == L' ') ? 1 : 0;
+    const wchar_t *u = s + sp;
+    static const wchar_t *const units[] = {
+        L"GiB", L"RPM", L"GB", L"MB", (L"\x00B0" L"C"), L"\x00B0", L"G", L"W", L"k", L"%"
+    };
+    for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
+        size_t ulen = wcslen(units[i]);
+        if (_wcsnicmp(u, units[i], ulen) == 0) {
+            wchar_t next = u[ulen];
+            if (!iswalpha(next) && !iswdigit(next)) {
+                return sp + ulen;
+            }
+        }
+    }
+    return 0;
+}
+
+static void format_line_ex(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, size_t cap, BOOL auto_color) {
     size_t pos = 0;
     out[0] = L'\0';
     int iso_dow = (st->wDayOfWeek == 0) ? 7 : st->wDayOfWeek; /* 1=Mon..7=Sun */
@@ -1150,8 +1228,10 @@ static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, 
                 BOOL matched = TRUE;
                 if (wcscmp(key, L"ram_used") == 0) {
                     swprintf(tmp, 64, L"%.1f", g_metrics.ram_used_gb);
+                    apply_locale_decimal(tmp);
                 } else if (wcscmp(key, L"ram_free") == 0) {
                     swprintf(tmp, 64, L"%.1f", g_metrics.ram_free_gb);
+                    apply_locale_decimal(tmp);
                 } else if (wcscmp(key, L"ram_total") == 0) {
                     swprintf(tmp, 64, L"%.0f", g_metrics.ram_total_gb);
                 } else if (wcscmp(key, L"ram_pct") == 0) {
@@ -1159,14 +1239,17 @@ static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, 
                 } else if (wcscmp(key, L"power") == 0) {
                     if (g_metrics.has_power) {
                         swprintf(tmp, 64, L"%.1f W", g_metrics.power_w);
+                        apply_locale_decimal(tmp);
                     } else if (g_metrics.bat_pct >= 0) {
                         swprintf(tmp, 64, g_metrics.ac_online ? L"AC %d%%" : L"%d%%", g_metrics.bat_pct);
                     } else {
                         wcsncpy(tmp, L"-- W", 63);
                     }
                 } else if (wcscmp(key, L"w") == 0 || wcscmp(key, L"power_val") == 0) {
-                    if (g_metrics.has_power) swprintf(tmp, 64, L"%.1f", g_metrics.power_w);
-                    else wcsncpy(tmp, L"--", 63);
+                    if (g_metrics.has_power) {
+                        swprintf(tmp, 64, L"%.1f", g_metrics.power_w);
+                        apply_locale_decimal(tmp);
+                    } else wcsncpy(tmp, L"--", 63);
                 } else if (wcscmp(key, L"bat_pct") == 0) {
                     if (g_metrics.bat_pct >= 0) swprintf(tmp, 64, L"%d%%", g_metrics.bat_pct);
                     else wcsncpy(tmp, L"--%", 63);
@@ -1188,8 +1271,10 @@ static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, 
                     if (g_metrics.has_fan) swprintf(tmp, 64, L"%.0f", g_metrics.fan_rpm);
                     else wcsncpy(tmp, L"--", 63);
                 } else if (wcscmp(key, L"rpm_k") == 0) {
-                    if (g_metrics.has_fan) swprintf(tmp, 64, L"%.1f", g_metrics.fan_rpm / 1000.0);
-                    else wcsncpy(tmp, L"--", 63);
+                    if (g_metrics.has_fan) {
+                        swprintf(tmp, 64, L"%.1f", g_metrics.fan_rpm / 1000.0);
+                        apply_locale_decimal(tmp);
+                    } else wcsncpy(tmp, L"--", 63);
                 } else if (wcsncmp(key, L"hw:", 3) == 0 && key[3]) {
                     if (!lookup_hwinfo_gadget_entry(key + 3, tmp, 64)) {
                         wcsncpy(tmp, L"--", 63);
@@ -1208,6 +1293,7 @@ static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, 
                         if (wcsstr(best->value, L"mW") != NULL) swprintf(tmp, 64, L"%.1f", best->raw / 1000.0);
                         else if (wcsstr(best->value, L" W") != NULL) swprintf(tmp, 64, L"%.1f", best->raw);
                         else swprintf(tmp, 64, L"%.0f", best->raw);
+                        apply_locale_decimal(tmp);
                     } else {
                         wcsncpy(tmp, L"--", 63);
                     }
@@ -1215,7 +1301,32 @@ static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, 
                     matched = FALSE;
                 }
                 if (matched) {
-                    append_str(out, cap, &pos, tmp);
+                    const wchar_t *auto_tag = NULL;
+                    if (auto_color) {
+                        if (wcscmp(key, L"temp") == 0 || wcscmp(key, L"cpu_temp") == 0 || wcscmp(key, L"cpu_temp_val") == 0) {
+                            auto_tag = L"at";
+                        } else if (wcscmp(key, L"w") == 0 || wcscmp(key, L"power") == 0 || wcscmp(key, L"power_val") == 0) {
+                            auto_tag = L"aw";
+                        } else if (wcscmp(key, L"ram_used") == 0 || wcscmp(key, L"ram_pct") == 0 || wcscmp(key, L"ram_pct_val") == 0) {
+                            auto_tag = L"ar";
+                        } else if (wcscmp(key, L"rpm") == 0 || wcscmp(key, L"rpm_k") == 0 || wcscmp(key, L"fan") == 0 || wcscmp(key, L"fan_val") == 0) {
+                            auto_tag = L"af";
+                        }
+                    }
+                    if (auto_tag) {
+                        size_t ulen = match_unit_suffix(end + 1);
+                        wchar_t unit_buf[16] = {0};
+                        if (ulen > 0 && ulen < 16) {
+                            wcsncpy(unit_buf, end + 1, ulen);
+                            unit_buf[ulen] = L'\0';
+                            end += ulen;
+                        }
+                        wchar_t wrapped[112];
+                        swprintf(wrapped, 112, L"<%s>%s%s</%s>", auto_tag, tmp, unit_buf, auto_tag);
+                        append_str(out, cap, &pos, wrapped);
+                    } else {
+                        append_str(out, cap, &pos, tmp);
+                    }
                     p = end;
                     continue;
                 }
@@ -1227,6 +1338,10 @@ static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, 
             out[pos] = L'\0';
         }
     }
+}
+
+static void format_line(const wchar_t *fmt, const SYSTEMTIME *st, wchar_t *out, size_t cap) {
+    format_line_ex(fmt, st, out, cap, FALSE);
 }
 
 /* -------------------------------------------------------------------------
@@ -1381,6 +1496,7 @@ static void ensure_clock_above_taskbar(const ClockInstance *ci) {
 static void recreate_clock_fonts(ClockInstance *ci) {
     if (ci->hfont) { DeleteObject(ci->hfont); ci->hfont = NULL; }
     if (ci->hfont_metrics) { DeleteObject(ci->hfont_metrics); ci->hfont_metrics = NULL; }
+    if (ci->hfont_metrics_bold) { DeleteObject(ci->hfont_metrics_bold); ci->hfont_metrics_bold = NULL; }
 
     int h_main = -dpi_scale(g_cfg.font_size, ci->dpi);
     ci->hfont = CreateFontW(
@@ -1394,6 +1510,188 @@ static void recreate_clock_fonts(ClockInstance *ci) {
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
         g_cfg.font_name);
+
+    ci->hfont_metrics_bold = CreateFontW(
+        h_main, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+        g_cfg.font_name);
+}
+
+/* -------------------------------------------------------------------------
+ * Rich Text Metrics Renderer (<b>, <red>/<orange>/<green>/<blue>/<gray>, <#RRGGBB>,
+ * and dynamic threshold tags <auto_temp>/<at>, <auto_w>/<aw>, <auto_ram>/<ar>, <auto_rpm>/<af>)
+ * ------------------------------------------------------------------------- */
+
+static COLORREF resolve_threshold_color(double val, double warn, double crit,
+                                        COLORREF def_fg, BOOL light_bg, BOOL *out_bold) {
+    if (val >= crit) {
+        if (out_bold) *out_bold = TRUE;
+        return light_bg ? RGB(216, 16, 32) : RGB(255, 78, 78);
+    }
+    if (val >= warn) {
+        return light_bg ? RGB(178, 106, 0) : RGB(255, 196, 46);
+    }
+    return def_fg;
+}
+
+static BOOL parse_rich_tag(const wchar_t *tag, size_t len, BOOL light_bg, COLORREF def_fg,
+                           BOOL *is_bold_open, BOOL *is_bold_close,
+                           BOOL *is_color_open, BOOL *is_color_close,
+                           COLORREF *out_color, BOOL *out_auto_bold) {
+    *is_bold_open = *is_bold_close = *is_color_open = *is_color_close = *out_auto_bold = FALSE;
+    if (len == 0 || len >= 24) return FALSE;
+    wchar_t t[24];
+    wcsncpy(t, tag, len);
+    t[len] = L'\0';
+
+    if (_wcsicmp(t, L"b") == 0)  { *is_bold_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"/b") == 0) { *is_bold_close = TRUE; return TRUE; }
+    if (t[0] == L'/') {
+        if (_wcsicmp(t, L"/") == 0 || _wcsicmp(t, L"/#") == 0 || _wcsicmp(t, L"/color") == 0 ||
+            _wcsicmp(t, L"/red") == 0 || _wcsicmp(t, L"/orange") == 0 || _wcsicmp(t, L"/yellow") == 0 ||
+            _wcsicmp(t, L"/green") == 0 || _wcsicmp(t, L"/blue") == 0 || _wcsicmp(t, L"/gray") == 0 ||
+            _wcsicmp(t, L"/auto") == 0 || _wcsicmp(t, L"/auto_temp") == 0 || _wcsicmp(t, L"/at") == 0 ||
+            _wcsicmp(t, L"/auto_w") == 0 || _wcsicmp(t, L"/aw") == 0 ||
+            _wcsicmp(t, L"/auto_ram") == 0 || _wcsicmp(t, L"/ar") == 0 ||
+            _wcsicmp(t, L"/auto_rpm") == 0 || _wcsicmp(t, L"/af") == 0) {
+            *is_color_close = TRUE;
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    if (t[0] == L'#' && len == 7) {
+        unsigned int rgb = 0;
+        if (swscanf(t + 1, L"%6x", &rgb) == 1) {
+            *out_color = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+            *is_color_open = TRUE;
+            return TRUE;
+        }
+        return FALSE;
+    }
+    if (_wcsicmp(t, L"red") == 0)    { *out_color = light_bg ? RGB(216, 16, 32)  : RGB(255, 78, 78);   *is_color_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"orange") == 0) { *out_color = light_bg ? RGB(178, 106, 0)  : RGB(255, 196, 46);  *is_color_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"yellow") == 0) { *out_color = light_bg ? RGB(157, 93, 0)   : RGB(255, 217, 61);  *is_color_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"green") == 0)  { *out_color = light_bg ? RGB(16, 124, 16)  : RGB(108, 203, 95);  *is_color_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"blue") == 0)   { *out_color = light_bg ? RGB(0, 103, 192)  : RGB(96, 205, 255);  *is_color_open = TRUE; return TRUE; }
+    if (_wcsicmp(t, L"gray") == 0)   { *out_color = light_bg ? RGB(102, 102, 102): RGB(168, 168, 168); *is_color_open = TRUE; return TRUE; }
+
+    if (_wcsicmp(t, L"auto_temp") == 0 || _wcsicmp(t, L"at") == 0) {
+        *out_color = g_metrics.has_cpu_temp
+            ? resolve_threshold_color(g_metrics.cpu_temp_c, g_cfg.temp_warn, g_cfg.temp_crit, def_fg, light_bg, out_auto_bold)
+            : def_fg;
+        *is_color_open = TRUE;
+        return TRUE;
+    }
+    if (_wcsicmp(t, L"auto_w") == 0 || _wcsicmp(t, L"aw") == 0) {
+        *out_color = g_metrics.has_power
+            ? resolve_threshold_color(g_metrics.power_w, g_cfg.power_warn, g_cfg.power_crit, def_fg, light_bg, out_auto_bold)
+            : def_fg;
+        *is_color_open = TRUE;
+        return TRUE;
+    }
+    if (_wcsicmp(t, L"auto_ram") == 0 || _wcsicmp(t, L"ar") == 0) {
+        *out_color = resolve_threshold_color((double)g_metrics.ram_pct, g_cfg.ram_warn, g_cfg.ram_crit, def_fg, light_bg, out_auto_bold);
+        *is_color_open = TRUE;
+        return TRUE;
+    }
+    if (_wcsicmp(t, L"auto_rpm") == 0 || _wcsicmp(t, L"af") == 0) {
+        *out_color = g_metrics.has_fan
+            ? resolve_threshold_color(g_metrics.fan_rpm, g_cfg.rpm_warn, g_cfg.rpm_crit, def_fg, light_bg, out_auto_bold)
+            : def_fg;
+        *is_color_open = TRUE;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static int measure_rich_text(HDC hdc, HFONT f_norm, HFONT f_bold, const wchar_t *text) {
+    if (!text || !text[0]) return 0;
+    int bold_depth = 0;
+    int auto_bold_stack[8] = {0};
+    int col_sp = 0;
+    int total_w = 0;
+    HFONT old_f = (HFONT)SelectObject(hdc, f_norm);
+
+    const wchar_t *p = text;
+    while (*p) {
+        if (*p == L'<') {
+            const wchar_t *gt = wcschr(p + 1, L'>');
+            if (gt) {
+                BOOL bo, bc, co, cc, ab;
+                COLORREF dummy_c = 0;
+                if (parse_rich_tag(p + 1, (size_t)(gt - p - 1), TRUE, 0, &bo, &bc, &co, &cc, &dummy_c, &ab)) {
+                    if (bo) bold_depth++;
+                    else if (bc && bold_depth > 0) bold_depth--;
+                    else if (co && col_sp < 8) auto_bold_stack[col_sp++] = ab ? 1 : 0;
+                    else if (cc && col_sp > 0) col_sp--;
+                    p = gt + 1;
+                    continue;
+                }
+            }
+        }
+        const wchar_t *seg = p;
+        p++;
+        while (*p && *p != L'<') p++;
+        BOOL is_b = (bold_depth > 0) || (col_sp > 0 && auto_bold_stack[col_sp - 1]);
+        SelectObject(hdc, (is_b && f_bold) ? f_bold : f_norm);
+        SIZE sz = {0};
+        GetTextExtentPoint32W(hdc, seg, (int)(p - seg), &sz);
+        total_w += sz.cx;
+    }
+
+    SelectObject(hdc, old_f);
+    return total_w;
+}
+
+static void draw_rich_text(HDC hdc, HFONT f_norm, HFONT f_bold, COLORREF def_fg,
+                           BOOL light_bg, const RECT *rc, const wchar_t *text) {
+    if (!text || !text[0]) return;
+    int total_w = measure_rich_text(hdc, f_norm, f_bold, text);
+    int rc_w = rc->right - rc->left;
+    int x = rc->left + (rc_w > total_w ? (rc_w - total_w) / 2 : 0);
+
+    int bold_depth = 0;
+    COLORREF col_stack[8];
+    int auto_bold_stack[8] = {0};
+    int col_sp = 0;
+    HFONT old_f = (HFONT)SelectObject(hdc, f_norm);
+
+    const wchar_t *p = text;
+    while (*p && x < rc->right) {
+        if (*p == L'<') {
+            const wchar_t *gt = wcschr(p + 1, L'>');
+            if (gt) {
+                BOOL bo, bc, co, cc, ab;
+                COLORREF nc = def_fg;
+                if (parse_rich_tag(p + 1, (size_t)(gt - p - 1), light_bg, def_fg, &bo, &bc, &co, &cc, &nc, &ab)) {
+                    if (bo) bold_depth++;
+                    else if (bc && bold_depth > 0) bold_depth--;
+                    else if (co && col_sp < 8) { col_stack[col_sp] = nc; auto_bold_stack[col_sp] = ab ? 1 : 0; col_sp++; }
+                    else if (cc && col_sp > 0) col_sp--;
+                    p = gt + 1;
+                    continue;
+                }
+            }
+        }
+        const wchar_t *seg = p;
+        p++;
+        while (*p && *p != L'<') p++;
+        int seg_len = (int)(p - seg);
+        BOOL is_b = (bold_depth > 0) || (col_sp > 0 && auto_bold_stack[col_sp - 1]);
+        COLORREF fg = (col_sp > 0) ? col_stack[col_sp - 1] : def_fg;
+
+        SelectObject(hdc, (is_b && f_bold) ? f_bold : f_norm);
+        SetTextColor(hdc, fg);
+        SIZE sz = {0};
+        GetTextExtentPoint32W(hdc, seg, seg_len, &sz);
+        RECT sr = { x, rc->top, (x + sz.cx < rc->right) ? (x + sz.cx) : rc->right, rc->bottom };
+        DrawTextW(hdc, seg, seg_len, &sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        x += sz.cx;
+    }
+
+    SelectObject(hdc, old_f);
 }
 
 static BOOL uia_rect_in_tray(const RECT *r, const RECT *tr) {
@@ -1670,9 +1968,8 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
         if (ci->cur_l1[0]) GetTextExtentPoint32W(hdc, ci->cur_l1, (int)wcslen(ci->cur_l1), &s1);
         if (ci->cur_l2[0]) GetTextExtentPoint32W(hdc, ci->cur_l2, (int)wcslen(ci->cur_l2), &s2);
         if (g_cfg.show_metrics) {
-            SelectObject(hdc, ci->hfont_metrics);
-            if (ci->cur_m1[0]) GetTextExtentPoint32W(hdc, ci->cur_m1, (int)wcslen(ci->cur_m1), &sm1);
-            if (ci->cur_m2[0]) GetTextExtentPoint32W(hdc, ci->cur_m2, (int)wcslen(ci->cur_m2), &sm2);
+            sm1.cx = measure_rich_text(hdc, ci->hfont_metrics, ci->hfont_metrics_bold, ci->cur_m1);
+            sm2.cx = measure_rich_text(hdc, ci->hfont_metrics, ci->hfont_metrics_bold, ci->cur_m2);
         }
         SelectObject(hdc, old);
         ReleaseDC(ci->hwnd, hdc);
@@ -1841,10 +2138,8 @@ static BOOL compute_metrics_rect(ClockInstance *ci, RECT *out_rect) {
     HDC hdc = GetDC(ci->hwnd_metrics ? ci->hwnd_metrics : ci->hwnd);
     SIZE sm1 = {0}, sm2 = {0};
     if (hdc) {
-        HFONT old = (HFONT)SelectObject(hdc, ci->hfont_metrics);
-        if (ci->cur_m1[0]) GetTextExtentPoint32W(hdc, ci->cur_m1, (int)wcslen(ci->cur_m1), &sm1);
-        if (ci->cur_m2[0]) GetTextExtentPoint32W(hdc, ci->cur_m2, (int)wcslen(ci->cur_m2), &sm2);
-        SelectObject(hdc, old);
+        sm1.cx = measure_rich_text(hdc, ci->hfont_metrics, ci->hfont_metrics_bold, ci->cur_m1);
+        sm2.cx = measure_rich_text(hdc, ci->hfont_metrics, ci->hfont_metrics_bold, ci->cur_m2);
         ReleaseDC(ci->hwnd_metrics ? ci->hwnd_metrics : ci->hwnd, hdc);
     }
 
@@ -1983,17 +2278,14 @@ static void paint_clock(ClockInstance *ci, HDC hdc) {
     int clock_left = 0;
     BOOL inline_metrics = (g_cfg.show_metrics && !ci->is_primary);
     if (inline_metrics) {
-        HFONT old_f = (HFONT)SelectObject(mem, ci->hfont_metrics);
-        SIZE sm1 = {0}, sm2 = {0};
-        if (ci->cur_m1[0]) GetTextExtentPoint32W(mem, ci->cur_m1, (int)wcslen(ci->cur_m1), &sm1);
-        if (ci->cur_m2[0]) GetTextExtentPoint32W(mem, ci->cur_m2, (int)wcslen(ci->cur_m2), &sm2);
-        int mw = (sm1.cx > sm2.cx ? sm1.cx : sm2.cx) + dpi_scale(10, ci->dpi);
+        int sm1_w = measure_rich_text(mem, ci->hfont_metrics, ci->hfont_metrics_bold, ci->cur_m1);
+        int sm2_w = measure_rich_text(mem, ci->hfont_metrics, ci->hfont_metrics_bold, ci->cur_m2);
+        int mw = (sm1_w > sm2_w ? sm1_w : sm2_w) + dpi_scale(10, ci->dpi);
 
-        SetTextColor(mem, fg_sub);
         RECT rm1 = { dpi_scale(4, ci->dpi), dpi_scale(2, ci->dpi), mw, h / 2 };
         RECT rm2 = { dpi_scale(4, ci->dpi), h / 2, mw, h - dpi_scale(2, ci->dpi) };
-        DrawTextW(mem, ci->cur_m1, -1, &rm1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        DrawTextW(mem, ci->cur_m2, -1, &rm2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        draw_rich_text(mem, ci->hfont_metrics, ci->hfont_metrics_bold, fg_sub, g_light_theme, &rm1, ci->cur_m1);
+        draw_rich_text(mem, ci->hfont_metrics, ci->hfont_metrics_bold, fg_sub, g_light_theme, &rm2, ci->cur_m2);
 
         /* Subtle vertical separator */
         int sep_x = mw + dpi_scale(2, ci->dpi);
@@ -2003,7 +2295,6 @@ static void paint_clock(ClockInstance *ci, HDC hdc) {
         LineTo(mem, sep_x, h - dpi_scale(8, ci->dpi));
         SelectObject(mem, old_p);
         DeleteObject(hsep);
-        SelectObject(mem, old_f);
 
         clock_left = sep_x + dpi_scale(2, ci->dpi);
     }
@@ -2063,15 +2354,12 @@ static void paint_metrics(ClockInstance *ci, HDC hdc) {
 
     SetBkMode(mem, TRANSPARENT);
     COLORREF fg_sub = g_light_theme ? RGB(0, 0, 0) : RGB(248, 248, 248);
-    HFONT old_f = (HFONT)SelectObject(mem, ci->hfont_metrics);
-    SetTextColor(mem, fg_sub);
 
     int vpad = dpi_scale(2, ci->dpi);
     RECT rm1 = { dpi_scale(4, ci->dpi), vpad, w - dpi_scale(4, ci->dpi), h / 2 + dpi_scale(1, ci->dpi) };
     RECT rm2 = { dpi_scale(4, ci->dpi), h / 2 - dpi_scale(1, ci->dpi), w - dpi_scale(4, ci->dpi), h - vpad };
-    DrawTextW(mem, ci->cur_m1, -1, &rm1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    DrawTextW(mem, ci->cur_m2, -1, &rm2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(mem, old_f);
+    draw_rich_text(mem, ci->hfont_metrics, ci->hfont_metrics_bold, fg_sub, g_light_theme, &rm1, ci->cur_m1);
+    draw_rich_text(mem, ci->hfont_metrics, ci->hfont_metrics_bold, fg_sub, g_light_theme, &rm2, ci->cur_m2);
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old_bmp);
@@ -2273,6 +2561,9 @@ static void show_help_dialog(HWND owner) {
         L"  {rpm} (ventilátor) {rpm_k} (tisíce, napr. 2.3)  {hw_val:Názov}\n\n"
         L"Placeholdery metrík (s jednotkou):\n"
         L"  {ram_pct}  {power}  {bat_pct}  {cpu_temp}  {fan}  {hw:Názov}\n\n"
+        L"Štýlové tagy (tučné písmo, farby, prahy):\n"
+        L"  <b>...</b>  tučné   |   <red> <orange> <yellow> <green> <blue> <gray> <#RRGGBB>\n"
+        L"  <auto_temp> <auto_w> <auto_ram> <auto_rpm>  dynamické farby podľa prahu\n\n"
         L"Tipy:\n"
         L"  • Odsadenie -1 = automatické zarovnanie nad natívne hodiny.\n"
         L"  • HWiNFO bez 12h limitu: Sensor Settings → HWiNFO Gadget.\n\n"
@@ -2693,12 +2984,11 @@ static LRESULT CALLBACK clock_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void destroy_all_clocks(void) {
     for (int i = 0; i < g_clock_count; i++) {
-        if (g_clocks[i].hwnd_tip) DestroyWindow(g_clocks[i].hwnd_tip);
         if (g_clocks[i].hwnd) DestroyWindow(g_clocks[i].hwnd);
-        if (g_clocks[i].hwnd_metrics_tip) DestroyWindow(g_clocks[i].hwnd_metrics_tip);
         if (g_clocks[i].hwnd_metrics) DestroyWindow(g_clocks[i].hwnd_metrics);
         if (g_clocks[i].hfont) DeleteObject(g_clocks[i].hfont);
         if (g_clocks[i].hfont_metrics) DeleteObject(g_clocks[i].hfont_metrics);
+        if (g_clocks[i].hfont_metrics_bold) DeleteObject(g_clocks[i].hfont_metrics_bold);
     }
     ZeroMemory(g_clocks, sizeof(g_clocks));
     g_clock_count = 0;
@@ -2725,23 +3015,6 @@ static void add_clock_for_taskbar(HWND tray_hwnd, BOOL is_primary) {
         tray_hwnd, NULL, g_hinst, NULL);
     if (!ci->hwnd) return;
 
-    /* Native tooltip attached to overlay */
-    ci->hwnd_tip = CreateWindowExW(
-        WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
-        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-        ci->hwnd, NULL, g_hinst, NULL);
-    if (ci->hwnd_tip) {
-        SendMessageW(ci->hwnd_tip, TTM_SETMAXTIPWIDTH, 0, 420);
-        TTTOOLINFOW ti = {0};
-        ti.cbSize = sizeof(ti);
-        ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
-        ti.hwnd = ci->hwnd;
-        ti.uId = (UINT_PTR)ci->hwnd;
-        ti.lpszText = ci->tip_text;
-        SendMessageW(ci->hwnd_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-    }
-
     if (is_primary) {
         ci->metrics_hidden = TRUE;
         ci->hwnd_metrics = CreateWindowExW(
@@ -2751,23 +3024,6 @@ static void add_clock_for_taskbar(HWND tray_hwnd, BOOL is_primary) {
             WS_POPUP,
             0, 0, 80, 40,
             tray_hwnd, NULL, g_hinst, NULL);
-        if (ci->hwnd_metrics) {
-            ci->hwnd_metrics_tip = CreateWindowExW(
-                WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
-                WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-                ci->hwnd_metrics, NULL, g_hinst, NULL);
-            if (ci->hwnd_metrics_tip) {
-                SendMessageW(ci->hwnd_metrics_tip, TTM_SETMAXTIPWIDTH, 0, 420);
-                TTTOOLINFOW ti = {0};
-                ti.cbSize = sizeof(ti);
-                ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
-                ti.hwnd = ci->hwnd_metrics;
-                ti.uId = (UINT_PTR)ci->hwnd_metrics;
-                ti.lpszText = ci->tip_text;
-                SendMessageW(ci->hwnd_metrics_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-            }
-        }
     }
 
     recreate_clock_fonts(ci);
@@ -2804,29 +3060,15 @@ static void update_all_clocks(BOOL force_layout) {
     GetLocalTime(&st);
     refresh_sys_metrics();
 
-    wchar_t l1[128], l2[128], m1[128], m2[128];
+    wchar_t l1[128], l2[128], m1[256], m2[256];
     format_line(g_cfg.line1, &st, l1, 128);
     format_line(g_cfg.line2, &st, l2, 128);
     if (g_cfg.show_metrics) {
-        format_line(g_cfg.metrics_line1, &st, m1, 128);
-        format_line(g_cfg.metrics_line2, &st, m2, 128);
+        format_line_ex(g_cfg.metrics_line1, &st, m1, 256, g_cfg.auto_color_metrics);
+        format_line_ex(g_cfg.metrics_line2, &st, m2, 256, g_cfg.auto_color_metrics);
     } else {
         m1[0] = L'\0';
         m2[0] = L'\0';
-    }
-
-    /* Full tooltip string */
-    wchar_t full_date[128];
-    format_line(L"%A, %#d. %B %Y  (týždeň %V)", &st, full_date, 128);
-    wchar_t pwr_line[128];
-    if (g_metrics.has_power) {
-        swprintf(pwr_line, 128, L"Spotreba: %.1f W (%s)", g_metrics.power_w, g_metrics.power_source);
-    } else {
-        swprintf(pwr_line, 128, L"Spotreba: %s", g_metrics.power_source);
-    }
-    wchar_t bat_part[48] = {0};
-    if (g_metrics.bat_pct >= 0) {
-        swprintf(bat_part, 48, L" | Batéria: %d%%", g_metrics.bat_pct);
     }
 
     ULONGLONG now = GetTickCount64();
@@ -2847,66 +3089,8 @@ static void update_all_clocks(BOOL force_layout) {
                             (wcscmp(ci->cur_m2, m2) != 0);
         wcsncpy(ci->cur_l1, l1, 127);
         wcsncpy(ci->cur_l2, l2, 127);
-        wcsncpy(ci->cur_m1, m1, 127);
-        wcsncpy(ci->cur_m2, m2, 127);
-
-        swprintf(ci->tip_text, 512,
-            L"%s\nRAM: %.1f / %.1f GB (voľné %.1f GB, %lu%%)\n%s%s",
-            full_date,
-            g_metrics.ram_used_gb, g_metrics.ram_total_gb, g_metrics.ram_free_gb, g_metrics.ram_pct,
-            pwr_line, bat_part);
-        if (g_metrics.has_cpu_temp || g_metrics.has_fan) {
-            size_t cur_len = wcslen(ci->tip_text);
-            if (g_metrics.has_cpu_temp && g_metrics.has_fan) {
-                if (g_metrics.temp_source[0]) {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C (%s) | Ventilátor: %.0f RPM",
-                        g_metrics.cpu_temp_c, g_metrics.temp_source, g_metrics.fan_rpm);
-                } else {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C | Ventilátor: %.0f RPM",
-                        g_metrics.cpu_temp_c, g_metrics.fan_rpm);
-                }
-            } else if (g_metrics.has_cpu_temp) {
-                if (g_metrics.temp_source[0]) {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C (%s)", g_metrics.cpu_temp_c, g_metrics.temp_source);
-                } else {
-                    swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                        L"\nTeplota: %.0f \x00B0" L"C", g_metrics.cpu_temp_c);
-                }
-            } else {
-                swprintf(ci->tip_text + cur_len, 512 - cur_len,
-                    L"\nVentilátor: %.0f RPM", g_metrics.fan_rpm);
-            }
-        }
-        for (int hi = 0; hi < g_metrics.hw_count; hi++) {
-            const HwEntry *he = &g_metrics.hw_entries[hi];
-            if (g_metrics.power_from_hwinfo && g_cfg.hwinfo_sensor[0] &&
-                _wcsicmp(he->label, g_cfg.hwinfo_sensor) == 0) {
-                continue;
-            }
-            size_t cur_len = wcslen(ci->tip_text);
-            if (cur_len + 80 < 512) {
-                swprintf(ci->tip_text + cur_len, 512 - cur_len, L"\n%s: %s", he->label, he->value);
-            }
-        }
-        if (ci->hwnd_tip) {
-            TTTOOLINFOW ti = {0};
-            ti.cbSize = sizeof(ti);
-            ti.hwnd = ci->hwnd;
-            ti.uId = (UINT_PTR)ci->hwnd;
-            ti.lpszText = ci->tip_text;
-            SendMessageW(ci->hwnd_tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
-        }
-        if (ci->hwnd_metrics_tip && ci->hwnd_metrics) {
-            TTTOOLINFOW ti = {0};
-            ti.cbSize = sizeof(ti);
-            ti.hwnd = ci->hwnd_metrics;
-            ti.uId = (UINT_PTR)ci->hwnd_metrics;
-            ti.lpszText = ci->tip_text;
-            SendMessageW(ci->hwnd_metrics_tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
-        }
+        wcsncpy(ci->cur_m1, m1, 255); ci->cur_m1[255] = L'\0';
+        wcsncpy(ci->cur_m2, m2, 255); ci->cur_m2[255] = L'\0';
 
         BOOL should_hide = !is_taskbar_visible_on_monitor(ci->tray_hwnd, ci->hmon) ||
                            is_fullscreen_on_monitor(ci->hmon);
@@ -3058,6 +3242,7 @@ typedef struct {
     HFONT    font_small;
     HFONT    font_prev;
     HFONT    font_prev_m;
+    HFONT    font_prev_m_bold;
     HBRUSH   br_bg;
     HBRUSH   br_card;
     HBRUSH   br_edit;
@@ -3081,7 +3266,8 @@ static SettingsUiState g_sui;
 
 static BOOL is_chk_id(int id) {
     return (id == IDC_CHK_FULLSCR || id == IDC_CHK_TRAY ||
-            id == IDC_CHK_AUTOST || id == IDC_CHK_METRICS);
+            id == IDC_CHK_AUTOST || id == IDC_CHK_METRICS ||
+            id == IDC_CHK_AUTOCOLOR);
 }
 
 static BOOL get_chk_state(HWND dlg, int id) {
@@ -3095,6 +3281,10 @@ static void update_metrics_controls_enabled(HWND dlg) {
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE1), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_MLINE2), en);
     EnableWindow(GetDlgItem(dlg, IDC_ED_HWINFO), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_PWARN), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_PCRIT), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_RWARN), en);
+    EnableWindow(GetDlgItem(dlg, IDC_ED_RCRIT), en);
 }
 
 static void read_settings_from_ui(HWND dlg) {
@@ -3122,12 +3312,22 @@ static void read_settings_from_ui(HWND dlg) {
     g_cfg.hide_fullscreen = get_chk_state(dlg, IDC_CHK_FULLSCR);
     g_cfg.tray_icon       = get_chk_state(dlg, IDC_CHK_TRAY);
     g_cfg.show_metrics    = get_chk_state(dlg, IDC_CHK_METRICS);
+    g_cfg.auto_color_metrics = get_chk_state(dlg, IDC_CHK_AUTOCOLOR);
     int mpos_idx = (int)SendDlgItemMessageW(dlg, IDC_CB_MPOS, CB_GETCURSEL, 0, 0);
     g_cfg.metrics_pos = (mpos_idx == 1) ? METRICS_POS_LEFT : METRICS_POS_RIGHT;
 
     GetDlgItemTextW(dlg, IDC_ED_MLINE1, g_cfg.metrics_line1, 128);
     GetDlgItemTextW(dlg, IDC_ED_MLINE2, g_cfg.metrics_line2, 128);
     GetDlgItemTextW(dlg, IDC_ED_HWINFO, g_cfg.hwinfo_sensor, 128);
+
+    int pw = (int)GetDlgItemInt(dlg, IDC_ED_PWARN, &ok, TRUE);
+    if (ok && pw > 0) g_cfg.power_warn = pw;
+    int pc = (int)GetDlgItemInt(dlg, IDC_ED_PCRIT, &ok, TRUE);
+    if (ok && pc > 0) g_cfg.power_crit = pc;
+    int rw = (int)GetDlgItemInt(dlg, IDC_ED_RWARN, &ok, TRUE);
+    if (ok && rw > 0 && rw <= 100) g_cfg.ram_warn = rw;
+    int rc = (int)GetDlgItemInt(dlg, IDC_ED_RCRIT, &ok, TRUE);
+    if (ok && rc > 0 && rc <= 100) g_cfg.ram_crit = rc;
 
     BOOL autostart = get_chk_state(dlg, IDC_CHK_AUTOST);
     set_autostart_enabled(autostart);
@@ -3188,16 +3388,17 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
     GetDlgItemTextW(hwnd, IDC_ED_MLINE1, f_m1, 128);
     GetDlgItemTextW(hwnd, IDC_ED_MLINE2, f_m2, 128);
     BOOL show_m = get_chk_state(hwnd, IDC_CHK_METRICS);
+    BOOL auto_col = get_chk_state(hwnd, IDC_CHK_AUTOCOLOR);
 
     SYSTEMTIME st;
     GetLocalTime(&st);
     refresh_sys_metrics();
 
-    wchar_t pl1[128], pl2[128], pm1[128], pm2[128];
+    wchar_t pl1[128], pl2[128], pm1[256], pm2[256];
     format_line(f_l1, &st, pl1, 128);
     format_line(f_l2, &st, pl2, 128);
-    format_line(f_m1, &st, pm1, 128);
-    format_line(f_m2, &st, pm2, 128);
+    format_line_ex(f_m1, &st, pm1, 256, auto_col);
+    format_line_ex(f_m2, &st, pm2, 256, auto_col);
 
     SelectObject(mem, g_sui.font_prev);
     SIZE s1 = {0}, s2 = {0};
@@ -3207,11 +3408,9 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
 
     int mw = 0;
     if (show_m) {
-        SelectObject(mem, g_sui.font_prev_m);
-        SIZE sm1 = {0}, sm2 = {0};
-        if (pm1[0]) GetTextExtentPoint32W(mem, pm1, (int)wcslen(pm1), &sm1);
-        if (pm2[0]) GetTextExtentPoint32W(mem, pm2, (int)wcslen(pm2), &sm2);
-        mw = (sm1.cx > sm2.cx ? sm1.cx : sm2.cx) + dpi_scale(10, g_sui.dpi);
+        int sm1_w = measure_rich_text(mem, g_sui.font_prev_m, g_sui.font_prev_m_bold, pm1);
+        int sm2_w = measure_rich_text(mem, g_sui.font_prev_m, g_sui.font_prev_m_bold, pm2);
+        mw = (sm1_w > sm2_w ? sm1_w : sm2_w) + dpi_scale(10, g_sui.dpi);
     }
 
     RECT pb = g_sui.preview_box;
@@ -3249,14 +3448,12 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
             SelectObject(mem, op);
             DeleteObject(hsep);
 
-            SelectObject(mem, g_sui.font_prev_m);
             int ml = sep_x - dpi_scale(4, g_sui.dpi) - mw;
             if (ml < pb.left + dpi_scale(6, g_sui.dpi)) ml = pb.left + dpi_scale(6, g_sui.dpi);
-            SetTextColor(mem, tb_sub);
             RECT rm1 = { ml, pb.top + dpi_scale(3, g_sui.dpi), sep_x - dpi_scale(4, g_sui.dpi), mid_y + 1 };
             RECT rm2 = { ml, mid_y - 1, sep_x - dpi_scale(4, g_sui.dpi), pb.bottom - dpi_scale(3, g_sui.dpi) };
-            DrawTextW(mem, pm1, -1, &rm1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            DrawTextW(mem, pm2, -1, &rm2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            draw_rich_text(mem, g_sui.font_prev_m, g_sui.font_prev_m_bold, tb_sub, g_light_theme, &rm1, pm1);
+            draw_rich_text(mem, g_sui.font_prev_m, g_sui.font_prev_m_bold, tb_sub, g_light_theme, &rm2, pm2);
         }
     }
 
@@ -3265,8 +3462,10 @@ static void paint_settings_window(HWND hwnd, HDC hdc) {
     SetTextColor(mem, g_sui.c_muted);
     wchar_t tel1[128], tel2[128];
     swprintf(tel1, 128, L"RAM: %.1f / %.0f GB (%lu%%)", g_metrics.ram_used_gb, g_metrics.ram_total_gb, g_metrics.ram_pct);
+    apply_locale_decimal(tel1);
     if (g_metrics.has_power) {
         swprintf(tel2, 128, L"Spotreba: %.1f W (%s)", g_metrics.power_w, g_metrics.power_source);
+        apply_locale_decimal(tel2);
     } else {
         swprintf(tel2, 128, L"Spotreba: %s", g_metrics.power_source);
     }
@@ -3371,6 +3570,7 @@ static void destroy_settings_resources(void) {
     if (g_sui.font_small)  { DeleteObject(g_sui.font_small);  g_sui.font_small = NULL; }
     if (g_sui.font_prev)   { DeleteObject(g_sui.font_prev);   g_sui.font_prev = NULL; }
     if (g_sui.font_prev_m) { DeleteObject(g_sui.font_prev_m); g_sui.font_prev_m = NULL; }
+    if (g_sui.font_prev_m_bold) { DeleteObject(g_sui.font_prev_m_bold); g_sui.font_prev_m_bold = NULL; }
     if (g_sui.br_bg)       { DeleteObject(g_sui.br_bg);       g_sui.br_bg = NULL; }
     if (g_sui.br_card)     { DeleteObject(g_sui.br_card);     g_sui.br_card = NULL; }
     if (g_sui.br_edit)     { DeleteObject(g_sui.br_edit);     g_sui.br_edit = NULL; }
@@ -3427,6 +3627,9 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_cfg.font_name);
             g_sui.font_prev_m = CreateFontW(-dpi_scale(g_cfg.font_size, dpi), 0, 0, 0, g_cfg.font_weight, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_cfg.font_name);
+            g_sui.font_prev_m_bold = CreateFontW(-dpi_scale(g_cfg.font_size, dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_cfg.font_name);
 
@@ -3555,6 +3758,8 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             y += dpi_scale(34, dpi);
 
             ADD_CHK(IDC_CHK_METRICS, L"Zobraziť RAM a spotrebu na taskbare", g_cfg.show_metrics, in_l, y, in_r - in_l);
+            y += dpi_scale(26, dpi);
+            ADD_CHK(IDC_CHK_AUTOCOLOR, L"Dynamické farby pri vysokej teplote / spotrebe / RAM", g_cfg.auto_color_metrics, in_l, y, in_r - in_l);
             y += dpi_scale(28, dpi);
 
             ADD_LBL(L"Pozícia metrík:", y);
@@ -3578,6 +3783,20 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
             ADD_LBL(L"HWiNFO senzor (vol.):", y);
             ADD_EDIT(IDC_ED_HWINFO, g_cfg.hwinfo_sensor, col2_x, y, col2_w);
+            y += rh;
+
+            ADD_LBL(L"Prahy výkon W (warn/crit):", y);
+            swprintf(num, 32, L"%d", g_cfg.power_warn);
+            ADD_EDIT(IDC_ED_PWARN, num, col2_x, y, dpi_scale(64, dpi));
+            swprintf(num, 32, L"%d", g_cfg.power_crit);
+            ADD_EDIT(IDC_ED_PCRIT, num, col2_x + dpi_scale(74, dpi), y, dpi_scale(64, dpi));
+            y += rh;
+
+            ADD_LBL(L"Prahy RAM % (warn/crit):", y);
+            swprintf(num, 32, L"%d", g_cfg.ram_warn);
+            ADD_EDIT(IDC_ED_RWARN, num, col2_x, y, dpi_scale(64, dpi));
+            swprintf(num, 32, L"%d", g_cfg.ram_crit);
+            ADD_EDIT(IDC_ED_RCRIT, num, col2_x + dpi_scale(74, dpi), y, dpi_scale(64, dpi));
             y += rh;
 
             HWND hst = CreateWindowW(L"STATIC",
@@ -3688,11 +3907,21 @@ static LRESULT CALLBACK settings_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 if (id == IDC_CHK_METRICS) {
                     update_metrics_controls_enabled(hwnd);
                     InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
+                } else if (id == IDC_CHK_AUTOCOLOR) {
+                    InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
                 }
                 return 0;
             }
             if (code == EN_CHANGE && (id == IDC_ED_LINE1 || id == IDC_ED_LINE2 ||
-                                      id == IDC_ED_MLINE1 || id == IDC_ED_MLINE2)) {
+                                      id == IDC_ED_MLINE1 || id == IDC_ED_MLINE2 ||
+                                      id == IDC_ED_PWARN || id == IDC_ED_PCRIT ||
+                                      id == IDC_ED_RWARN || id == IDC_ED_RCRIT)) {
+                BOOL ok = FALSE;
+                int v;
+                if (id == IDC_ED_PWARN) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0) g_cfg.power_warn = v; }
+                else if (id == IDC_ED_PCRIT) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0) g_cfg.power_crit = v; }
+                else if (id == IDC_ED_RWARN) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0 && v <= 100) g_cfg.ram_warn = v; }
+                else if (id == IDC_ED_RCRIT) { v = (int)GetDlgItemInt(hwnd, id, &ok, TRUE); if (ok && v > 0 && v <= 100) g_cfg.ram_crit = v; }
                 InvalidateRect(hwnd, &g_sui.cards[0], FALSE);
                 return 0;
             }
@@ -3814,6 +4043,7 @@ static LRESULT CALLBACK host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED:
         case WM_DISPLAYCHANGE:
+            refresh_decimal_sep();
             g_light_theme = is_light_taskbar_theme();
             g_last_bg_sample = 0;
             rebuild_clocks();
@@ -3937,6 +4167,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE hprev, LPWSTR cmdline, int show) 
     InitCommonControlsEx(&icc);
 
     init_ini_path();
+    refresh_decimal_sep();
     load_config();
 
     g_app_icon = LoadIconW(hinst, MAKEINTRESOURCEW(IDI_APPICON));

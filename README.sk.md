@@ -60,6 +60,7 @@ Súbor `clock-pato.ini` leží priamo vedľa `.exe` (vzor je v [`clock-pato.exam
 | `metrics_line2` | `{power}` | 2. riadok widgetu metrík |
 | `hwinfo_sensor` | *(prázdne)* | Názov wattového senzora v HWiNFO (napr. `System`; prázdne = automatický výber) |
 | `temp_sensor` | *(prázdne)* | Voliteľný filter teplotného senzora/zóny (napr. `tz99`, `tz0` alebo HWiNFO názov; prázdne = auto CPU zóna) |
+| `auto_color_metrics` | `0` | Automatické farebné zvýraznenie teploty, spotreby, RAM a otáčok podľa prahov (`1` / `0`) |
 | `check_updates` | `1` | Automatická kontrola nových vydaní na GitHub Releases po štarte (`1` / `0`) |
 
 ### Formátovacie značky času a dátumu (`line1`, `line2`)
@@ -88,6 +89,14 @@ Súbor `clock-pato.ini` leží priamo vedľa `.exe` (vzor je v [`clock-pato.exam
 Príklad kompaktného zobrazenia bez jednotiek:
 - `metrics_line1={ram_used}G  {temp}°` → `30.9G  44°`
 - `metrics_line2={w}W  {rpm_k}k` → `15.3W  2.3k`
+
+#### Inline štýly (tučné písmo, farby) a dynamické prahy
+- **Tučné písmo:** `<b>...</b>`
+- **Farby:** `<red>`, `<orange>`, `<yellow>`, `<green>`, `<blue>`, `<gray>` (automaticky vyladené pre svetlý aj tmavý taskbar) alebo ľubovoľná hex farba `<#RRGGBB>...</#>`
+- **Dynamické prahové tagy:** `<auto_temp>` (`<at>`), `<auto_w>` (`<aw>`), `<auto_ram>` (`<ar>`), `<auto_rpm>` (`<af>`) — pod prahom normálna farba, nad `warn` oranžová, nad `crit` červená + tučná.
+- **Prahy v `clock-pato.ini` (predvolené):** `temp_warn=65`, `temp_crit=80`, `power_warn=25`, `power_crit=40`, `ram_warn=75`, `ram_crit=90`, `rpm_warn=2800`, `rpm_crit=4000`.
+- Alebo stačí zapnúť **`auto_color_metrics=1`** (aj priamo checkboxom v Nastaveniach) a `{temp}`, `{w}`, `{ram_used}`, `{rpm}` sa zafarbia automaticky aj bez písania tagov.
+- Príklad: `metrics_line2={ram_used}G • <b><auto_w>{w} W</auto_w></b>`
 
 ### Nastavenie HWiNFO Gadget (bez 12-hodinového limitu)
 

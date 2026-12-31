@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- Inline rich-text formatting in metric lines (`metrics_line1`, `metrics_line2`) with live preview in Settings:
+  - Bold text via `<b>...</b>`.
+  - Named colors (`<red>`, `<orange>`, `<yellow>`, `<green>`, `<blue>`, `<gray>`, automatically tuned for Light & Dark taskbars) and arbitrary hex colors (`<#RRGGBB>...</#>`).
+  - Dynamic threshold color tags: `<auto_temp>` (`<at>`), `<auto_w>` (`<aw>`), `<auto_ram>` (`<ar>`), `<auto_rpm>` (`<af>`), shifting from default → orange (warn) → red+bold (critical).
+- Added **Dynamické farby pri vysokej teplote / spotrebe / RAM** (`auto_color_metrics=1`) toggle plus inline **Prahy výkon W (warn/crit)** and **Prahy RAM % (warn/crit)** fields directly in Settings (with live preview updates) and full threshold customization in `clock-pato.ini`.
+- Metric decimal numbers (`{power}`, `{w}`, `{ram_used}`, `{ram_free}`, `{rpm_k}`, `{hw:...}`) now automatically follow the Windows user locale decimal separator (`LOCALE_SDECIMAL`, e.g. `,` on Slovak/Czech/German locales, `.` on US English).
+
+### Removed
+- Removed intrusive hover tooltips on the clock and metrics taskbar overlays so hovering over them never obstructs menus or clicks.
+
 ## [0.3.2] - 2026-12-31
 
 ### Fixed
