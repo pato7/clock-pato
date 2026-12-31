@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- Inline rich-text formatting in metric lines (`metrics_line1`, `metrics_line2`) with live preview in Settings:
+  - Bold text via `<b>...</b>`.
+  - Named colors (`<red>`, `<orange>`, `<yellow>`, `<green>`, `<blue>`, `<gray>`, automatically tuned for Light & Dark taskbars) and arbitrary hex colors (`<#RRGGBB>...</#>`).
+  - Dynamic threshold color tags: `<auto_temp>` (`<at>`), `<auto_w>` (`<aw>`), `<auto_ram>` (`<ar>`), `<auto_rpm>` (`<af>`), shifting from default → orange (warn) → red+bold (critical).
+- Added **Dynamické farby pri vysokej teplote / spotrebe / RAM** (`auto_color_metrics=1`) toggle in Settings to automatically apply threshold coloring to `{temp}`/`{cpu_temp}`, `{w}`/`{power}`, `{ram_used}`/`{ram_pct}`, and `{rpm}`/`{fan}` without manual tags, with customizable thresholds in `clock-pato.ini` (`temp_warn`/`temp_crit`, `power_warn`/`power_crit`, `ram_warn`/`ram_crit`, `rpm_warn`/`rpm_crit`).
+
 ## [0.3.2] - 2026-12-31
 
 ### Fixed

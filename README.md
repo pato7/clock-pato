@@ -60,6 +60,7 @@ Just download the matching `.exe` into any folder and run it — no installer or
 | `metrics_line2` | `{power}` | Second line of the metrics widget |
 | `hwinfo_sensor` | *(empty)* | Preferred HWiNFO power sensor label (e.g. `System`; empty = auto-select) |
 | `temp_sensor` | *(empty)* | Optional temperature sensor/zone filter (e.g. `tz99`, `tz0`, or HWiNFO label; empty = auto CPU zone) |
+| `auto_color_metrics` | `0` | Automatically colorize temperature, power, RAM, and fan RPM by thresholds (`1` / `0`) |
 | `check_updates` | `1` | Check GitHub Releases automatically on startup (`1` / `0`) |
 
 ### Date & Time Format Tokens (`line1`, `line2`)
@@ -88,6 +89,14 @@ Just download the matching `.exe` into any folder and run it — no installer or
 Compact unitless example:
 - `metrics_line1={ram_used}G  {temp}°` → `30.9G  44°`
 - `metrics_line2={w}W  {rpm_k}k` → `15.3W  2.3k`
+
+#### Inline Styling & Dynamic Thresholds (`metrics_line1`, `metrics_line2`)
+- **Bold:** `<b>...</b>`
+- **Colors:** `<red>`, `<orange>`, `<yellow>`, `<green>`, `<blue>`, `<gray>` (auto-tuned for Light & Dark taskbars) or custom hex `<#RRGGBB>...</#>`
+- **Dynamic threshold tags:** `<auto_temp>` (`<at>`), `<auto_w>` (`<aw>`), `<auto_ram>` (`<ar>`), `<auto_rpm>` (`<af>`) — normal below warn, orange at warn, red + bold at critical.
+- **Thresholds in `clock-pato.ini` (defaults):** `temp_warn=65`, `temp_crit=80`, `power_warn=25`, `power_crit=40`, `ram_warn=75`, `ram_crit=90`, `rpm_warn=2800`, `rpm_crit=4000`.
+- Or simply enable **auto_color_metrics=1** (also a checkbox in Settings) to colorize `{temp}`, `{w}`, `{ram_used}`, `{rpm}` automatically without manual tags.
+- Example: `metrics_line2={ram_used}G • <b><auto_w>{w} W</auto_w></b>`
 
 ### HWiNFO Gadget Setup (No 12-Hour Limit)
 
