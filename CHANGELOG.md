@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-31
+
+### Fixed
+- Fixed clock overlay partially covering the icon to its left (e.g. battery / Control Center) on laptops where the Windows 11 notification bell is enabled and the native clock slot is narrower than the formatted date string: strictly clamps the left edge to the sibling icon boundary and automatically scales down the font size (auto-fit, minimum 8 px) when a line exceeds the available slot width.
+
 ## [0.3.1] - 2026-12-30
 
 ### Fixed

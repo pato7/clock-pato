@@ -1535,13 +1535,17 @@ static void uia_scan_node(IUIAutomationTreeWalker *walker, IUIAutomationElement 
             }
         }
 
-        if (st->tray_btn_count < MAX_TRAY_BTNS && cls &&
-            wcsncmp(cls, L"SystemTray.", 11) == 0 &&
-            wcscmp(cls, L"SystemTray.OmniButtonLeft") != 0 &&
-            wcscmp(cls, L"SystemTray.DateTimeIconContent") != 0) {
+        if (st->tray_btn_count < MAX_TRAY_BTNS &&
+            ((cls && wcsncmp(cls, L"SystemTray.", 11) == 0 &&
+              wcscmp(cls, L"SystemTray.OmniButtonLeft") != 0 &&
+              wcscmp(cls, L"SystemTray.DateTimeIconContent") != 0) ||
+             (aid && (wcscmp(aid, L"SystemTrayIcon") == 0 ||
+                      wcscmp(aid, L"ControlCenterButton") == 0 ||
+                      wcscmp(aid, L"NotifyItemIcon") == 0)))) {
             RECT cr = {0};
             if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &cr)) &&
                 cr.right > cr.left && cr.bottom > cr.top &&
+                (cr.right - cr.left) >= 8 && (cr.right - cr.left) <= 300 &&
                 cr.right > st->tr->left && cr.left < st->tr->right &&
                 cr.bottom > st->tr->top - 4 && cr.top < st->tr->bottom + 4) {
                 st->tray_btns[st->tray_btn_count++] = cr;
@@ -1711,14 +1715,13 @@ static void compute_clock_rect(ClockInstance *ci, RECT *out_rect) {
     out_rect->left   = out_rect->right - total_w;
     if (cfg_right_off < 0 && ci->has_native_rect && ci->has_left_limit && !inline_metrics &&
         off_x == 0 && out_rect->left < ci->left_limit + 1) {
-        int min_pad = dpi_scale(2, ci->dpi);
-        int min_cw = text_w + min_pad * 2;
-        int min_nat_left = ci->native_rect.left - min_pad;
-        int max_left = out_rect->right - min_cw;
-        if (max_left > min_nat_left) max_left = min_nat_left;
+        /* Never overlap the sibling icon to the left of the clock (e.g. battery/ControlCenter when bell is present);
+         * paint_clock will auto-fit font size if the formatted text is wider than the available slot. */
         int target_left = ci->left_limit + 1;
-        if (target_left > max_left) target_left = max_left;
-        if (target_left > out_rect->left) out_rect->left = target_left;
+        int min_slot_w = dpi_scale(44, ci->dpi);
+        if (out_rect->right - target_left >= min_slot_w) {
+            out_rect->left = target_left;
+        }
     }
     out_rect->top    = tr.top + margin_v + off_y;
     out_rect->bottom = tr.bottom - margin_v + off_y;
@@ -1916,6 +1919,32 @@ static COLORREF adjust_color(COLORREF c, int delta) {
     return RGB(r, g, b);
 }
 
+static void draw_clock_line_autofit(HDC mem, const ClockInstance *ci, const wchar_t *text, RECT *rc) {
+    if (!text || !text[0]) return;
+    int avail_w = (rc->right - rc->left) - dpi_scale(4, ci->dpi);
+    SIZE sz = {0};
+    GetTextExtentPoint32W(mem, text, (int)wcslen(text), &sz);
+    if (avail_w > 16 && sz.cx > avail_w) {
+        int base_h = dpi_scale(g_cfg.font_size, ci->dpi);
+        int min_h  = dpi_scale(8, ci->dpi);
+        int fit_h  = MulDiv(base_h, avail_w, sz.cx);
+        if (fit_h < min_h) fit_h = min_h;
+        if (fit_h < base_h) {
+            HFONT hfit = CreateFontW(-fit_h, 0, 0, 0, g_cfg.font_weight, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_cfg.font_name);
+            if (hfit) {
+                HFONT prev = (HFONT)SelectObject(mem, hfit);
+                DrawTextW(mem, text, -1, rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(mem, prev);
+                DeleteObject(hfit);
+                return;
+            }
+        }
+    }
+    DrawTextW(mem, text, -1, rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
 static void paint_clock(ClockInstance *ci, HDC hdc) {
     RECT rc;
     GetClientRect(ci->hwnd, &rc);
@@ -1986,11 +2015,11 @@ static void paint_clock(ClockInstance *ci, HDC hdc) {
         int vpad = dpi_scale(2, ci->dpi);
         RECT r1 = { clock_left, vpad, w, h / 2 + dpi_scale(1, ci->dpi) };
         RECT r2 = { clock_left, h / 2 - dpi_scale(1, ci->dpi), w, h - vpad };
-        DrawTextW(mem, ci->cur_l1, -1, &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        DrawTextW(mem, ci->cur_l2, -1, &r2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        draw_clock_line_autofit(mem, ci, ci->cur_l1, &r1);
+        draw_clock_line_autofit(mem, ci, ci->cur_l2, &r2);
     } else {
         RECT r1 = { clock_left, 0, w, h };
-        DrawTextW(mem, ci->cur_l1, -1, &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        draw_clock_line_autofit(mem, ci, ci->cur_l1, &r1);
     }
     SelectObject(mem, old_font);
 
